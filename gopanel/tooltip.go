@@ -20,6 +20,7 @@ type tooltip struct {
 	shown bool
 	forIt *item
 	text  string
+	lift  int // raise the window by this much (a tooltip for a popup sits above the popup)
 }
 
 func newTooltip(c *xgb.Conn, scr *xproto.ScreenInfo, gc xproto.Gcontext) *tooltip {
@@ -82,7 +83,7 @@ func (t *tooltip) show(it *item, markup string, anchorX int) {
 	if x < monX {
 		x = monX
 	}
-	y := monY + monH - panelH - h - 4
+	y := monY + monH - panelH - h - 4 - t.lift
 	if reuse { // same icon, new text: resize the window in place instead of destroying it (no flicker)
 		xproto.ConfigureWindow(t.c, t.win, xproto.ConfigWindowX|xproto.ConfigWindowY|xproto.ConfigWindowWidth|xproto.ConfigWindowHeight,
 			[]uint32{uint32(x), uint32(y), uint32(w), uint32(h)})

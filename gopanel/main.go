@@ -800,6 +800,8 @@ func main() {
 			if !wh.loaded {
 				wh.setData(d)
 			}
+		case <-popupTipC:
+			popupTipShow()
 		case <-popupRefresh:
 			if curPop != nil && curPop.refresh != nil {
 				curPop.refresh()

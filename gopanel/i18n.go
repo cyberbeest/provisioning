@@ -49,6 +49,8 @@ var deStrings = map[string]string{
 	"Mute":                              "Stumm",
 	"Properties…":                       "Eigenschaften…",
 	"Microphone":                        "Mikrofon",
+	"Output":                            "Ausgabe",
+	"Input":                             "Eingabe",
 	"Audio Mixer…":                      "Audio-Mixer…",
 	"Battery":                           "Akku",
 	"Charging":                          "Wird geladen",

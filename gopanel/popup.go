@@ -4,6 +4,7 @@ import (
 	"image"
 	"image/color"
 	"image/draw"
+	"time"
 
 	"github.com/jezek/xgb"
 	"github.com/jezek/xgb/xproto"
@@ -23,12 +24,47 @@ type popup struct {
 	release func()                    // button released
 	key     func(code xproto.Keycode) // evdev code + 8
 	closed  func()                    // called when the popup goes away
+	tipAt   func(x, y int) string     // optional tooltip text for the pointer position ("" = none)
+	mx, my  int                       // last pointer position, local
 	refresh func()                    // something outside changed (see popupRefresh): rebuild if the content is stale
 }
 
 // popupRefresh asks the main goroutine to let the open popup check whether it is
 // still up to date (the volume popup hides or shows its microphone section).
 var popupRefresh = make(chan struct{}, 1)
+
+// popupTipC fires when the pointer has rested on the open popup for a moment.
+var (
+	popupTipC     = make(chan struct{}, 1)
+	popupTipTimer *time.Timer
+	popupTip      *tooltip
+)
+
+func popupTipHide() {
+	if popupTipTimer != nil {
+		popupTipTimer.Stop()
+	}
+	if popupTip != nil {
+		popupTip.hide()
+	}
+}
+
+// popupTipShow runs on the main goroutine when popupTipC fires.
+func popupTipShow() {
+	p := curPop
+	if p == nil || p.tipAt == nil {
+		return
+	}
+	txt := p.tipAt(p.mx, p.my)
+	if txt == "" {
+		return
+	}
+	if popupTip == nil {
+		popupTip = newTooltip(xc, xscr, xgc)
+	}
+	popupTip.lift = p.h + 2
+	popupTip.show(nil, txt, p.x+p.mx-monX)
+}
 
 var (
 	curPop *popup
@@ -59,6 +95,7 @@ func closePopup() {
 		return
 	}
 	curPop = nil
+	popupTipHide()
 	xproto.UngrabPointer(xc, xproto.TimeCurrentTime)
 	xproto.UngrabKeyboard(xc, xproto.TimeCurrentTime)
 	xproto.DestroyWindow(xc, p.win)
@@ -97,6 +134,18 @@ func popupHandle(ev xgb.Event) bool {
 			return true
 		}
 	case xproto.MotionNotifyEvent:
+		p.mx, p.my = int(e.RootX)-p.x, int(e.RootY)-p.y
+		if p.tipAt != nil {
+			popupTipHide()
+			if !(e.State&xproto.ButtonMask1 != 0) {
+				popupTipTimer = time.AfterFunc(500*time.Millisecond, func() {
+					select {
+					case popupTipC <- struct{}{}:
+					default:
+					}
+				})
+			}
+		}
 		if p.motion != nil {
 			p.motion(int(e.RootX)-p.x, int(e.RootY)-p.y, e.State&xproto.ButtonMask1 != 0)
 		}
