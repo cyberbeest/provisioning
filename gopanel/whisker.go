@@ -89,6 +89,7 @@ type whisker struct {
 	loaded bool
 
 	favIDs, recentIDs            []string
+	recentLoaded                 bool // recentIDs was read from recentFile (else a note would overwrite the file)
 	catIdx                       int
 	query                        []rune
 	qpos, qanc                   int    // caret and selection anchor in query (equal: nothing selected)
@@ -319,8 +320,12 @@ func recentFile() string {
 // A line without a time (hand-edited) counts as time 0. If the file doesn't exist yet, it adopts
 // the list from the old xfconf property once and writes it out.
 func (w *whisker) loadRecent() []string {
+	w.recentLoaded = true
 	b, err := os.ReadFile(recentFile())
 	if err != nil {
+		if w.cfg == nil {
+			w.cfg = xfconfAll()
+		}
 		old := w.prop("recent")
 		if len(old) > 0 && os.IsNotExist(err) {
 			saveRecent(old)
@@ -1326,17 +1331,41 @@ func absInt(n int) int {
 
 // noteLauncherStart lists an app started from a panel launcher under Recently Used: the launcher's
 // file name is usually the desktop id, otherwise the app with the same command line is taken.
-func (w *whisker) noteLauncherStart(path, exec string) {
+func (w *whisker) noteLauncherStart(path, exec, name string) {
 	if e := w.byID[filepath.Base(path)]; e != nil {
 		w.noteRecent(e.ID)
 		return
 	}
+	want := execKey(exec)
 	for _, e := range w.all {
-		if e.Exec == exec {
+		if e.Exec == exec || (want != "" && execKey(e.Exec) == want) {
 			w.noteRecent(e.ID)
 			return
 		}
 	}
+	for _, e := range w.all {
+		if name != "" && e.Name == name {
+			w.noteRecent(e.ID)
+			return
+		}
+	}
+}
+
+// execKey reduces an Exec line to its command and arguments without field codes (%U, %f...)
+// and without the directory of the command, so "/opt/x/app %U" and "app" compare equal.
+func execKey(exec string) string {
+	var f []string
+	for _, t := range strings.Fields(exec) {
+		if len(t) == 2 && t[0] == '%' {
+			continue
+		}
+		f = append(f, t)
+	}
+	if len(f) == 0 {
+		return ""
+	}
+	f[0] = filepath.Base(f[0])
+	return strings.Join(f, " ")
 }
 
 // knownAppsFile lists the desktop ids the menu has already seen; one that shows up later was installed since.
@@ -1391,6 +1420,9 @@ func (w *whisker) recentMax() int { return 50 }
 func (w *whisker) noteInstalled(id string) { w.noteRecent(id) }
 
 func (w *whisker) noteRecent(id string) {
+	if !w.recentLoaded { // a launch before the menu was first opened must not replace the saved list
+		w.recentIDs = w.loadRecent()
+	}
 	max := w.recentMax()
 	ids := []string{id}
 	for _, r := range w.recentIDs {
