@@ -185,7 +185,7 @@ func newLauncherItem(path string) *item {
 			run(l.command())
 			noticeStart(l.name)
 			if theWhisker != nil {
-				theWhisker.noteLauncherStart(path, l.exec)
+				theWhisker.noteLauncherStart(path, l.exec, l.name)
 			}
 		}
 	}
