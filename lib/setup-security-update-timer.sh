@@ -88,16 +88,54 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Another package manager (the panel menu's "Run feature updates...", a manual
+# apt, the desktop's updater) holding the dpkg/apt locks is routine and short-lived,
+# so wait for it instead of reporting an error until the next scheduled run. fuser is
+# from psmisc; without it there's nothing to wait on and apt's own lock timeout applies.
+APT_LOCKS="/var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/lib/apt/lists/lock /var/cache/apt/archives/lock"
+APT_LOCK_WAIT_SECONDS=900
+apt_locked() {
+    command -v fuser >/dev/null 2>&1 || return 1
+    # shellcheck disable=SC2086
+    fuser -s $APT_LOCKS 2>/dev/null
+}
+wait_for_apt_lock() {
+    local deadline=$(( $(date +%s) + APT_LOCK_WAIT_SECONDS )) announced=false
+    while apt_locked; do
+        if [ "$(date +%s)" -ge "$deadline" ]; then
+            echo "Package manager still busy after $(( APT_LOCK_WAIT_SECONDS / 60 )) min, giving up waiting." | tee -a "$LIVE_LOG"
+            return 1
+        fi
+        if [ "$announced" = false ]; then
+            echo "Another package manager is running, waiting for it to finish..." | tee -a "$LIVE_LOG"
+            announced=true
+        fi
+        sleep 5
+    done
+    return 0
+}
+
 # Runs one unattended-upgrades pass (whichever Origins-Pattern fragment is
 # currently enabled) and classifies the result into PASS_RESULT/PASS_REASON/
 # PASS_OUTPUT globals.
 run_uu_pass() {
-    local pass_start="$1" out status journal combined
-    start_live_tail
-    # pipefail (set above) keeps unattended-upgrades' own exit status.
-    out="$(unattended-upgrades 2>&1 | tee -a "$LIVE_LOG")"
-    status=$?
-    stop_live_tail
+    local pass_start="$1" out status journal combined attempt
+    # A lock grabbed between wait_for_apt_lock and unattended-upgrades starting
+    # makes it fail with "Lock could not be acquired"; wait again and retry.
+    for attempt in 1 2 3; do
+        wait_for_apt_lock
+        start_live_tail
+        # pipefail (set above) keeps unattended-upgrades' own exit status.
+        out="$(unattended-upgrades 2>&1 | tee -a "$LIVE_LOG")"
+        status=$?
+        stop_live_tail
+        [ "$status" -ne 0 ] || break
+        journal="$(journalctl -t unattended-upgrade --since "@$pass_start" --no-pager -o cat 2>/dev/null)"
+        echo "$out
+$journal" | grep -qi "lock could not be acquired\|could not get lock" || break
+        echo "Package manager lock was taken, retrying (attempt $attempt of 3)..." | tee -a "$LIVE_LOG"
+        pass_start="$(date +%s)"
+    done
     if [ "$status" -eq 0 ]; then
         PASS_RESULT=ok
         PASS_REASON=""
@@ -181,7 +219,8 @@ set_phase checking
 chmod 644 "$LIVE_LOG"
 echo "=== security-update-check.sh run: $(date -d "@$start_epoch") ===" >> "$LIVE_LOG"
 echo "--- apt-get update ---" >> "$LIVE_LOG"
-update_out="$(apt-get -o DPkg::Lock::Timeout=60 update -qq 2>&1 | tee -a "$LIVE_LOG")"
+wait_for_apt_lock
+update_out="$(apt-get -o DPkg::Lock::Timeout=120 update -qq 2>&1 | tee -a "$LIVE_LOG")"
 update_status=$?
 
 security_result=ok

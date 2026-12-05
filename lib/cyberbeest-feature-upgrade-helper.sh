@@ -40,7 +40,7 @@ done
 
 {
 	echo "=== $(date) : feature updates: ${pkgs[*]} ==="
-	apt-get -o DPkg::Lock::Timeout=120 install -y --only-upgrade \
+	apt-get -o DPkg::Lock::Timeout=900 install -y --only-upgrade \
 		-o Dpkg::Options::=--force-confold -o Dpkg::Options::=--force-confdef "${pkgs[@]}"
 	echo "=== $(date) : done ==="
 } 2>&1 | tee -a "$LOG"
