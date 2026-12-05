@@ -27,13 +27,15 @@
 #   - audacity: audio recorder/editor.
 #   - filelight: graphical disk usage analyzer (sunburst chart of the biggest
 #     directories, with delete from the context menu).
+#   - libsecret-tools: `secret-tool` CLI for storing/looking up secrets in the
+#     desktop keyring (Secret Service) from scripts.
 # Idempotent: safe to re-run.
 set -euo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
 LOG="$DIR/32-minor-apt-packages.log"
 exec > >(tee -a "$LOG") 2>&1
 
-PACKAGES=(gnome-calculator xclip kleopatra ncdu gh gnome-disk-utility fatrace audacity filelight)
+PACKAGES=(gnome-calculator xclip kleopatra ncdu gh gnome-disk-utility fatrace audacity filelight libsecret-tools)
 
 echo "=== $(date) : installing minor apt packages: ${PACKAGES[*]} ==="
 apt-get -o DPkg::Lock::Timeout=60 update -qq
