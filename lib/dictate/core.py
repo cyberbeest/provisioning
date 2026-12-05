@@ -386,10 +386,12 @@ class Ducker:
     DOWN_S = 0.06       # fade-down time (two steps)
     UP_S = 0.15         # fade-up time
     STEP_S = 0.03
+    DELAY_S = 0.25      # a shorter key press does not duck at all (a tap, e.g. to stop a voice reply)
 
     def __init__(self):
         self._lock = threading.Lock()
         self._want = False
+        self._start_at = 0.0
         self._thread = None
         self._dmap = {}   # ducked volumes -> the full volumes they came from (see _apply)
         self._orig = {}   # sink-input id -> its volumes (raw values per channel) before ducking
@@ -397,6 +399,7 @@ class Ducker:
     def duck(self):
         with self._lock:
             self._want = True
+            self._start_at = time.monotonic() + self.DELAY_S
             if self._thread is None:
                 self._thread = threading.Thread(target=self._run, daemon=True)
                 self._thread.start()
@@ -489,6 +492,9 @@ class Ducker:
                     if not want and level >= 1.0:
                         self._thread = None
                         break
+                if want and level >= 1.0 and time.monotonic() < self._start_at:
+                    time.sleep(0.02)   # not yet: the key may be released again as a tap
+                    continue
                 at_end = level in (self.GAIN, 1.0)
                 if want:
                     nxt = max(self.GAIN, level - (1 - self.GAIN) * self.STEP_S / self.DOWN_S)
