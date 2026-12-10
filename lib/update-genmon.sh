@@ -142,6 +142,9 @@ fi
 if [ "$unit_state" = active ] || [ "$unit_state" = activating ]; then
     phase="$(cat "$PHASE_FILE" 2>/dev/null)"
     [ -n "$phase" ] || phase="checking"
+elif { exec 9>>"${XDG_CACHE_HOME:-$HOME/.cache}/cyberbeest-feature-upgrade.lock" && { if flock -n 9; then flock -u 9; false; else true; fi; }; } 2>/dev/null; then
+    # The "Run feature updates" dialog holds this lock while its install runs.
+    phase="installing"
 elif [ "$awaiting_first_check" = true ]; then
     phase="checking"
 elif [ -n "$last_check_epoch" ] && [ $(( now_epoch - last_check_epoch )) -gt $(( CHECK_INTERVAL_SECONDS * 2 )) ]; then
@@ -191,7 +194,32 @@ ICON_NETWORK_ERROR=/usr/share/icons/Tango/24x24/status/network-error.png
 ICON_UPGRADE_ERROR=/usr/share/icons/Tango/24x24/status/dialog-error.png
 ICON_METERED=/usr/share/icons/Tango/24x24/status/network-idle.png
 ICON_OK="$HOME/.local/share/update-genmon-icons/ok-check.png"
+# Same check with an orange "!" badge: all good, but feature updates are waiting.
+ICON_OK_FEATURE="$HOME/.local/share/update-genmon-icons/ok-check-feature.png"
 
+# Packages with a newer version available, security or not -- the updater
+# only installs security fixes, so this shows what is left. Cached against the
+# apt lists/dpkg status mtimes: genmon runs often and `apt list` is slow.
+upg_cache="${XDG_CACHE_HOME:-$HOME/.cache}/update-genmon-upgradable"
+upg_key="$(stat -c %Y /var/lib/dpkg/status /var/lib/apt/lists 2>/dev/null | paste -sd-)"
+upgradable_count=""
+upgradable_names=""
+feature_count=""
+if [ -r "$upg_cache" ] && [ "$(sed -n 1p "$upg_cache")" = "$upg_key" ] && [ -n "$(sed -n 4p "$upg_cache")" ]; then
+    upgradable_count="$(sed -n 2p "$upg_cache")"
+    upgradable_names="$(sed -n 3p "$upg_cache")"
+    feature_count="$(sed -n 4p "$upg_cache")"
+else
+    upg_lines="$(LC_ALL=C apt list --upgradable 2>/dev/null | grep '/')"
+    upg_all="$(printf '%s\n' "$upg_lines" | cut -d/ -f1)"
+    # Feature updates = everything not from a *-security suite (the security
+    # pass installs those on its own); same rule as lib/feature_upgrades.py.
+    feature_count="$(printf '%s\n' "$upg_lines" | awk -F/ 'NF>1 {split($2,a," "); if (a[1] !~ /-security/) n++} END{print n+0}')"
+    upgradable_count="$(printf '%s' "$upg_all" | grep -c .)"
+    upgradable_names="$(printf '%s\n' "$upg_all" | grep . | head -3 | paste -sd, | sed 's/,/, /g')"
+    mkdir -p "${upg_cache%/*}" 2>/dev/null
+    printf '%s\n%s\n%s\n%s\n' "$upg_key" "$upgradable_count" "$upgradable_names" "$feature_count" > "$upg_cache" 2>/dev/null
+fi
 if [ "$phase" = installing ]; then
     img="$ICON_INSTALLING"
     tool="$(t update_genmon.installing)"
@@ -235,6 +263,12 @@ elif [ "$overdue" = true ]; then
 else
     img="$ICON_OK"
     tool="$(t update_genmon.all_good)"
+    case "$feature_count" in
+        ''|*[!0-9]*|0) ;;
+        *) img="$ICON_OK_FEATURE"
+           feature_line="$(t update_genmon.feature_updates_ready)"
+           tool="${tool}&#10;${feature_line//COUNT/$feature_count}" ;;
+    esac
 fi
 
 if [ -n "$last_run_duration" ]; then
@@ -268,23 +302,6 @@ if [ -n "$apps_check_epoch" ]; then
     tool="${tool}&#10;${apps_line}"
 fi
 
-# Packages with a newer version available, security or not -- the updater
-# only installs security fixes, so this shows what is left. Cached against the
-# apt lists/dpkg status mtimes: genmon runs often and `apt list` is slow.
-upg_cache="${XDG_CACHE_HOME:-$HOME/.cache}/update-genmon-upgradable"
-upg_key="$(stat -c %Y /var/lib/dpkg/status /var/lib/apt/lists 2>/dev/null | paste -sd-)"
-upgradable_count=""
-upgradable_names=""
-if [ -r "$upg_cache" ] && [ "$(sed -n 1p "$upg_cache")" = "$upg_key" ]; then
-    upgradable_count="$(sed -n 2p "$upg_cache")"
-    upgradable_names="$(sed -n 3p "$upg_cache")"
-else
-    upg_all="$(LC_ALL=C apt list --upgradable 2>/dev/null | grep '/' | cut -d/ -f1)"
-    upgradable_count="$(printf '%s' "$upg_all" | grep -c .)"
-    upgradable_names="$(printf '%s\n' "$upg_all" | grep . | head -3 | paste -sd, | sed 's/,/, /g')"
-    mkdir -p "${upg_cache%/*}" 2>/dev/null
-    printf '%s\n%s\n%s\n' "$upg_key" "$upgradable_count" "$upgradable_names" > "$upg_cache" 2>/dev/null
-fi
 case "$upgradable_count" in
     ''|*[!0-9]*) ;;
     *)

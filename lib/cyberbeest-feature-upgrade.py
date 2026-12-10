@@ -8,6 +8,7 @@ so everything else waits here until the user picks it."""
 
 import os
 import shutil
+import fcntl
 import subprocess
 
 import gi
@@ -35,6 +36,23 @@ def refresh_panel():
             subprocess.Popen([exe, "refresh"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     elif running("xfce4-panel"):
         subprocess.Popen(["xfce4-panel", f"--plugin-event={GENMON_WIDGET_NAME}:refresh:bool:true"])
+
+
+# Held (flock) while the install runs; the panel's update icon (update-genmon.sh) shows
+# "installing" while it is locked. A lock dies with the process, so a crash can't leave
+# the icon stuck.
+LOCK_PATH = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"),
+                         "cyberbeest-feature-upgrade.lock")
+
+
+def take_run_lock():
+    try:
+        os.makedirs(os.path.dirname(LOCK_PATH), exist_ok=True)
+        f = open(LOCK_PATH, "w")
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return f
+    except OSError:
+        return None
 
 
 class FeatureUpgradeDialog:
@@ -143,6 +161,8 @@ class FeatureUpgradeDialog:
         except OSError:
             self.status.set_text(t("feature_upgrade.failed_start"))
             return
+        self.run_lock = take_run_lock()
+        refresh_panel()
         self.proc.stdin.write(("\n".join(names) + "\n").encode())
         self.proc.stdin.close()
         self.install_button.set_sensitive(False)
@@ -161,6 +181,9 @@ class FeatureUpgradeDialog:
         code = self.proc.wait()
         self.proc.stdout.close()
         self.proc = None
+        if getattr(self, "run_lock", None):
+            self.run_lock.close()
+            self.run_lock = None
         self.close_button.set_sensitive(True)
         self.install_button.hide()
         if code == 0:

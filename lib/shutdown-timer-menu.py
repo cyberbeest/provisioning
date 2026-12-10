@@ -413,8 +413,9 @@ def build_menu():
     menu.append(power_saving_item)
 
     menu.append(Gtk.SeparatorMenuItem())
-    if pending_feature_upgrades():
-        feature_item = Gtk.MenuItem(label=t("timer.feature_updates"))
+    feature_count = len(pending_feature_upgrades())
+    if feature_count:
+        feature_item = Gtk.MenuItem(label=t("timer.feature_updates").replace("COUNT", str(feature_count)))
         feature_item.connect("activate", open_script, "cyberbeest-feature-upgrade.py")
         menu.append(feature_item)
     log_item = Gtk.MenuItem(label=t("timer.update_log"))

@@ -56,7 +56,8 @@ STRINGS = {
     "timer.on_battery": "Im Akkubetrieb:",
     "timer.power_saving_while_locked": "Erweiterte Energieoptionen…",
     "timer.update_log": "Update-Protokoll …",
-    "timer.feature_updates": "Funktionsupdates ausführen …",
+    "timer.feature_updates": "Funktionsupdates ausführen … (COUNT bereit)",
+    "update_genmon.feature_updates_ready": "COUNT Funktionsupdates bereit",
 
     "settings.window_title": "Cyberbeest Einstellungen",
     "settings.props_title": "Eigenschaften: {name}",

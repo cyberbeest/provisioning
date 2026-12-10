@@ -168,6 +168,8 @@ install -o "$TARGET_USER" -g "$TARGET_USER" -m 644 "$DIR"/lib/i18n/strings_*.py 
 install -d -o "$TARGET_USER" -g "$TARGET_USER" "$TARGET_HOME/.local/share/update-genmon-icons"
 install -o "$TARGET_USER" -g "$TARGET_USER" -m 644 \
 	"$DIR/lib/assets/ok-check.png" "$TARGET_HOME/.local/share/update-genmon-icons/ok-check.png"
+install -o "$TARGET_USER" -g "$TARGET_USER" -m 644 \
+	"$DIR/lib/assets/ok-check-feature.png" "$TARGET_HOME/.local/share/update-genmon-icons/ok-check-feature.png"
 # Not Pictures/Bilder: that's user-visible and locale-renamed (English
 # "Pictures" vs. German "Bilder"), so a hardcoded/stale reference to it can
 # silently break this app-UI icon (the whisker menu button itself did,
