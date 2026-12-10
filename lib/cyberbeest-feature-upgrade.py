@@ -123,6 +123,15 @@ class FeatureUpgradeDialog:
         if not self.checks:
             self.intro.set_text(t("feature_upgrade.none"))
         self._update_install_button()
+        self._set_title("ready")
+
+    def _set_title(self, state):
+        if state == "ready":
+            n = len(self.checks)
+            title = t("feature_upgrade.title_ready").replace("COUNT", str(n)) if n else t("feature_upgrade.title")
+        else:
+            title = t(f"feature_upgrade.title_{state}")
+        self.dialog.set_title(title)
 
     def _set_all(self, value):
         for check in self.checks:
@@ -168,6 +177,7 @@ class FeatureUpgradeDialog:
         self.install_button.set_sensitive(False)
         self.close_button.set_sensitive(False)
         self.intro.set_text(t("feature_upgrade.installing"))
+        self._set_title("installing")
         self.status.set_text("")
         self.stack.set_visible_child_name("log")
         GLib.io_add_watch(self.proc.stdout.fileno(), GLib.PRIORITY_DEFAULT,
@@ -188,11 +198,14 @@ class FeatureUpgradeDialog:
         self.install_button.hide()
         if code == 0:
             self.intro.set_text(t("feature_upgrade.done"))
+            self._set_title("done")
         elif code in (126, 127):
             # pkexec: authentication dismissed or not authorised.
             self.intro.set_text(t("feature_upgrade.cancelled"))
+            self.dialog.set_title(t("feature_upgrade.title"))
         else:
             self.intro.set_text(t("feature_upgrade.failed"))
+            self._set_title("failed")
         refresh_panel()
         return False
 
