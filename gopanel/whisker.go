@@ -537,7 +537,18 @@ func (w *whisker) rebuildList() {
 	}
 	switch {
 	case w.catIdx == catQuick:
-		apps(w.entriesByIDs(w.recentIDs))
+		for _, id := range w.recentIDs {
+			if cid, ok := strings.CutPrefix(id, "cmd:"); ok { // a command run through the menu
+				for i := range w.allCmds {
+					if w.allCmds[i].ID == cid {
+						rows = append(rows, wrow{kind: rowCmd, hit: &w.allCmds[i]})
+						break
+					}
+				}
+			} else if e := w.byID[id]; e != nil {
+				rows = append(rows, wrow{kind: rowApp, e: e})
+			}
+		}
 		nRecent := len(rows)
 		apps(w.entriesByIDs(w.favIDs))
 		w.setPanes(rows, nRecent)
@@ -655,9 +666,13 @@ func (w *whisker) searchRows() []wrow {
 
 // onButler takes a matcher result for the current query; older ones are dropped.
 func (w *whisker) onButler(r butlerResult) {
-	if r.ran && r.ok && r.app != "" {
-		if e := w.byID[r.app]; e != nil {
-			w.noteRecent(e.ID)
+	if r.ran && r.ok {
+		if r.app != "" {
+			if e := w.byID[r.app]; e != nil {
+				w.noteRecent(e.ID)
+			}
+		} else if r.id != "" {
+			w.noteRecent("cmd:" + r.id)
 		}
 	}
 	if r.weather { // a new weather reading for the header
