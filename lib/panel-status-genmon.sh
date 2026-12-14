@@ -119,8 +119,13 @@ if [ -n "$blocked_value" ]; then
 	blocked_line="&#10;${blocked_line//PORTS/$blocked_value}"
 fi
 
+feature_section=""
+if [ -n "$FEATURE_STATUS_TOOL" ]; then
+	feature_section="&#10;&#10;<b>$(t update_genmon.feature_heading)</b>&#10;${FEATURE_STATUS_TOOL}"
+fi
+
 echo "<img>${SECURITY_STATUS_IMG}</img>"
 echo "<txt>${SHUTDOWN_TIMER_TXT}</txt>"
-echo "<tool>${ip_line}&#10;${ports_line}${blocked_line}&#10;&#10;${lock_heading}&#10;${SHUTDOWN_TIMER_TOOL}&#10;&#10;${security_heading}&#10;${SECURITY_STATUS_TOOL}</tool>"
+echo "<tool>${ip_line}&#10;${ports_line}${blocked_line}&#10;&#10;${lock_heading}&#10;${SHUTDOWN_TIMER_TOOL}&#10;&#10;${security_heading}&#10;${SECURITY_STATUS_TOOL}${feature_section}</tool>"
 echo "<click>${SHUTDOWN_TIMER_TXTCLICK}</click>"
 echo "<txtclick>${SHUTDOWN_TIMER_TXTCLICK}</txtclick>"

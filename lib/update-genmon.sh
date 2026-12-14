@@ -197,29 +197,25 @@ ICON_OK="$HOME/.local/share/update-genmon-icons/ok-check.png"
 # Same check with an orange "!" badge: all good, but feature updates are waiting.
 ICON_OK_FEATURE="$HOME/.local/share/update-genmon-icons/ok-check-feature.png"
 
-# Packages with a newer version available, security or not -- the updater
-# only installs security fixes, so this shows what is left. Cached against the
-# apt lists/dpkg status mtimes: genmon runs often and `apt list` is slow.
-upg_cache="${XDG_CACHE_HOME:-$HOME/.cache}/update-genmon-upgradable"
+# Feature updates = packages with a newer version that don't come from a *-security
+# suite (the security pass installs those on its own); same rule as
+# lib/feature_upgrades.py. Cached against the apt lists/dpkg status mtimes: genmon
+# runs often and `apt list` is slow.
+upg_cache="${XDG_CACHE_HOME:-$HOME/.cache}/update-genmon-feature-updates"
 upg_key="$(stat -c %Y /var/lib/dpkg/status /var/lib/apt/lists 2>/dev/null | paste -sd-)"
-upgradable_count=""
-upgradable_names=""
 feature_count=""
-if [ -r "$upg_cache" ] && [ "$(sed -n 1p "$upg_cache")" = "$upg_key" ] && [ -n "$(sed -n 4p "$upg_cache")" ]; then
-    upgradable_count="$(sed -n 2p "$upg_cache")"
-    upgradable_names="$(sed -n 3p "$upg_cache")"
-    feature_count="$(sed -n 4p "$upg_cache")"
+feature_names=""
+if [ -r "$upg_cache" ] && [ "$(sed -n 1p "$upg_cache")" = "$upg_key" ] && [ -n "$(sed -n 2p "$upg_cache")" ]; then
+    feature_count="$(sed -n 2p "$upg_cache")"
+    feature_names="$(sed -n 3p "$upg_cache")"
 else
-    upg_lines="$(LC_ALL=C apt list --upgradable 2>/dev/null | grep '/')"
-    upg_all="$(printf '%s\n' "$upg_lines" | cut -d/ -f1)"
-    # Feature updates = everything not from a *-security suite (the security
-    # pass installs those on its own); same rule as lib/feature_upgrades.py.
-    feature_count="$(printf '%s\n' "$upg_lines" | awk -F/ 'NF>1 {split($2,a," "); if (a[1] !~ /-security/) n++} END{print n+0}')"
-    upgradable_count="$(printf '%s' "$upg_all" | grep -c .)"
-    upgradable_names="$(printf '%s\n' "$upg_all" | grep . | head -3 | paste -sd, | sed 's/,/, /g')"
+    feature_all="$(LC_ALL=C apt list --upgradable 2>/dev/null | awk -F/ 'NF>1 {split($2,a," "); if (a[1] !~ /-security/) print $1}')"
+    feature_count="$(printf '%s' "$feature_all" | grep -c .)"
+    feature_names="$(printf '%s\n' "$feature_all" | grep . | head -3 | paste -sd, | sed 's/,/, /g')"
     mkdir -p "${upg_cache%/*}" 2>/dev/null
-    printf '%s\n%s\n%s\n%s\n' "$upg_key" "$upgradable_count" "$upgradable_names" "$feature_count" > "$upg_cache" 2>/dev/null
+    printf '%s\n%s\n%s\n' "$upg_key" "$feature_count" "$feature_names" > "$upg_cache" 2>/dev/null
 fi
+
 if [ "$phase" = installing ]; then
     img="$ICON_INSTALLING"
     tool="$(t update_genmon.installing)"
@@ -266,8 +262,7 @@ else
     case "$feature_count" in
         ''|*[!0-9]*|0) ;;
         *) img="$ICON_OK_FEATURE"
-           feature_line="$(t update_genmon.feature_updates_ready)"
-           tool="${tool}&#10;${feature_line//COUNT/$feature_count}" ;;
+           tool="$(t update_genmon.all_good_features)" ;;
     esac
 fi
 
@@ -302,19 +297,17 @@ if [ -n "$apps_check_epoch" ]; then
     tool="${tool}&#10;${apps_line}"
 fi
 
-case "$upgradable_count" in
-    ''|*[!0-9]*) ;;
+# Separate "Feature updates" tooltip section, empty when nothing is pending.
+FEATURE_STATUS_TOOL=""
+case "$feature_count" in
+    ''|*[!0-9]*|0) ;;
     *)
-        upg_line="$(t update_genmon.upgradable)"
-        tool="${tool}&#10;${upg_line//COUNT/$upgradable_count}"
-        if [ "$upgradable_count" -gt 0 ] && [ -n "$upgradable_names" ]; then
-            upg_names_line="  $upgradable_names"
-            if [ "$upgradable_count" -gt 3 ]; then
-                upg_more="$(t update_genmon.upgradable_more)"
-                upg_names_line="${upg_names_line} ${upg_more//N/$(( upgradable_count - 3 ))}"
-            fi
-            tool="${tool}&#10;${upg_names_line}"
+        feature_names_line="$feature_names"
+        if [ "$feature_count" -gt 3 ]; then
+            upg_more="$(t update_genmon.upgradable_more)"
+            feature_names_line="${feature_names_line} ${upg_more//N/$(( feature_count - 3 ))}"
         fi
+        FEATURE_STATUS_TOOL="$(t update_genmon.feature_available)&#10;  ${feature_names_line}"
         ;;
 esac
 
@@ -327,6 +320,10 @@ SECURITY_STATUS_CLICK="${SELF_DIR}/update-genmon-view-log.py"
 # standalone genmon output when run directly, not when sourced.
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
     echo "<img>${SECURITY_STATUS_IMG}</img>"
-    echo "<tool>${SECURITY_STATUS_TOOL}</tool>"
+    if [ -n "$FEATURE_STATUS_TOOL" ]; then
+        echo "<tool>${SECURITY_STATUS_TOOL}&#10;&#10;<b>$(t update_genmon.feature_heading)</b>&#10;${FEATURE_STATUS_TOOL}</tool>"
+    else
+        echo "<tool>${SECURITY_STATUS_TOOL}</tool>"
+    fi
     echo "<click>${SECURITY_STATUS_CLICK}</click>"
 fi
