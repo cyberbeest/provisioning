@@ -39,7 +39,7 @@ Fahre nur fort, wenn du einen Installations-Link auf einer vertrauenswürdigen S
 	[update_genmon.in_days]="in N Tagen"
 	[update_genmon.right_now]="gerade eben"
 	[update_genmon.unknown]="unbekannt"
-	[update_genmon.installing]="Sicherheitsupdates werden jetzt installiert …"
+	[update_genmon.installing]="Updates werden jetzt installiert …"
 	[update_genmon.waiting_first_check]="Warte auf die erste Sicherheitsprüfung seit dem Start …"
 	[update_genmon.checking]="Suche gerade nach Sicherheitsupdates …"
 	[update_genmon.reboot_needed]="Ein Sicherheitsupdate wurde installiert und erfordert einen Neustart, um wirksam zu werden."
