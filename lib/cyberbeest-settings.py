@@ -11,6 +11,8 @@ Tabs:
   panel  Which panel runs: the stock XFCE panel or the experimental Go panel.
          Only shown where the panel switcher (cyberbeest-panel-choice.sh) is
          installed, i.e. on the dev machine for now.
+  updates  Automatic feature updates (off/daily/weekly); the "Run feature updates"
+         dialog links here (--tab=updates).
   wallpaper  Wallpaper rotation: single picture or an hourly-rotating nature/space photo pack
          (70-rotating-wallpapers.sh; applied by cyberbeest-wallpaper-theme).
 
@@ -1087,6 +1089,57 @@ class WallpaperPage(Gtk.Box):
         subprocess.Popen(["xfdesktop-settings"])
 
 
+FEATURE_CONF = os.path.join(CONFIG_DIR, "feature-updates.conf")
+FEATURE_HELPER = "/usr/local/lib/cyberbeest/cyberbeest-feature-update-auto.sh"
+FEATURE_MODES = ("off", "instant", "daily", "weekly")
+
+
+def read_feature_mode():
+    try:
+        with open(FEATURE_CONF, encoding="utf-8") as f:
+            for line in f:
+                key, _, value = line.strip().partition("=")
+                if key == "AUTO_FEATURE_UPDATES" and value in FEATURE_MODES:
+                    return value
+    except OSError:
+        pass
+    return "off"
+
+
+class FeatureUpdatesPage(Gtk.Box):
+    """Automatic feature updates: off (default), instant, daily or weekly. A plain user-space flag:
+    the root timer script (cyberbeest-feature-update-auto.sh) reads it and installs only
+    what is already pending, so changing it needs no password."""
+
+    def __init__(self):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        self.set_border_width(16)
+        self.pack_start(Gtk.Label(wrap=True, max_width_chars=60, xalign=0,
+                                  label=t("feature_updates.info")), False, False, 0)
+        mode = read_feature_mode()
+        group = None
+        for name in FEATURE_MODES:
+            radio = Gtk.RadioButton.new_with_label_from_widget(group, t("feature_updates.mode_" + name))
+            group = group or radio
+            radio.set_active(name == mode)
+            radio.connect("toggled", self.on_toggled, name)
+            self.pack_start(radio, False, False, 0)
+        self.status = Gtk.Label(wrap=True, max_width_chars=60, xalign=0)
+        self.status.set_opacity(0.7)
+        self.pack_start(self.status, False, False, 0)
+
+    def on_toggled(self, radio, name):
+        if not radio.get_active():
+            return
+        try:
+            os.makedirs(CONFIG_DIR, exist_ok=True)
+            with open(FEATURE_CONF, "w", encoding="utf-8") as f:
+                f.write(f"AUTO_FEATURE_UPDATES={name}\n")
+            self.status.set_text(t("feature_updates.saved"))
+        except OSError:
+            self.status.set_text(t("feature_updates.failed"))
+
+
 PAGES = [
     ("wallpaper", "settings.tab_wallpaper", lambda: WallpaperPage() if os.access(WALLPAPER_HELPER, os.X_OK) and os.path.isdir(WALLPAPER_PACK) else None),
     ("weather", "settings.tab_weather", lambda: WeatherPage()),
@@ -1094,6 +1147,7 @@ PAGES = [
     ("connections", "connections.setting_tab", lambda: ConnectionsPage() if os.path.exists(os.path.expanduser("~/.local/bin/connections-genmon.sh")) else None),
     ("panel", "settings.tab_panel", lambda: PanelPage(panel_choice_script()) if panel_choice_script() else None),
     ("power", "settings.tab_power", lambda: PowerPage()),
+    ("updates", "settings.tab_updates", lambda: FeatureUpdatesPage() if os.access(FEATURE_HELPER, os.X_OK) else None),
 ]
 
 

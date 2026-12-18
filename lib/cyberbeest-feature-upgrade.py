@@ -90,6 +90,10 @@ class FeatureUpgradeDialog:
         none_btn.connect("clicked", lambda _b: self._set_all(False))
         toolbar.pack_start(all_btn, False, False, 0)
         toolbar.pack_start(none_btn, False, False, 0)
+        auto_btn = Gtk.Button(label=t("feature_upgrade.automatic"))
+        auto_btn.connect("clicked", lambda _b: subprocess.Popen(
+            [os.path.expanduser("~/.local/bin/cyberbeest-settings.py"), "--tab=updates"]))
+        toolbar.pack_end(auto_btn, False, False, 0)
         page.pack_start(toolbar, False, False, 0)
 
         listbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)

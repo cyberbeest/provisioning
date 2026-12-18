@@ -142,8 +142,10 @@ fi
 if [ "$unit_state" = active ] || [ "$unit_state" = activating ]; then
     phase="$(cat "$PHASE_FILE" 2>/dev/null)"
     [ -n "$phase" ] || phase="checking"
-elif { exec 9>>"${XDG_CACHE_HOME:-$HOME/.cache}/cyberbeest-feature-upgrade.lock" && { if flock -n 9; then flock -u 9; false; else true; fi; }; } 2>/dev/null; then
-    # The "Run feature updates" dialog holds this lock while its install runs.
+elif { exec 9>>"${XDG_CACHE_HOME:-$HOME/.cache}/cyberbeest-feature-upgrade.lock" && { if flock -n 9; then flock -u 9; false; else true; fi; }; } 2>/dev/null \
+     || { exec 8</run/cyberbeest-feature-upgrade.lock && { if flock -n 8; then flock -u 8; false; else true; fi; }; } 2>/dev/null; then
+    # The "Run feature updates" dialog holds the first lock from the moment you click Install;
+    # the root helper holds the second while any feature install runs (also the automatic ones).
     phase="installing"
 elif [ "$awaiting_first_check" = true ]; then
     phase="checking"

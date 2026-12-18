@@ -1,0 +1,8 @@
+[Unit]
+Description=Automatic feature updates (non-security package upgrades)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/cyberbeest/cyberbeest-feature-update-auto.sh

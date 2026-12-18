@@ -1,0 +1,13 @@
+[Unit]
+Description=Daily trigger for automatic feature updates (the script checks the user's setting)
+
+[Timer]
+# Always enabled; cyberbeest-feature-update-auto.sh exits at once unless the user chose
+# daily/weekly in Cyberbeest Settings, and enforces the weekly gap itself.
+# OnCalendar, not OnBootSec: see the LUKS-delay note in the other timers.
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=1h
+
+[Install]
+WantedBy=timers.target

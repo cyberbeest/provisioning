@@ -4,6 +4,7 @@
 # /usr/local/lib/cyberbeest/ by 12-xfce-panel-layout.sh.
 #
 # Usage: cyberbeest-feature-upgrade-helper.sh install   (package names on stdin, one per line)
+#   (cyberbeest-feature-update-auto.sh, the automatic run, calls this too.)
 #
 # The caller is an unprivileged GUI, so every name is validated here: it has to look
 # like a Debian package name AND be in apt's current list of upgradable
@@ -17,7 +18,9 @@ export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractiv
 LOG=/var/log/cyberbeest-feature-upgrade.log
 MAX_PACKAGES=500
 
-[ "${1:-}" = install ] || { echo "usage: $0 install  (package names on stdin)" >&2; exit 2; }
+usage() { echo "usage: $0 install  (package names on stdin)" >&2; exit 2; }
+
+[ "${1:-}" = install ] || usage
 
 declare -A allowed=()
 while IFS= read -r line; do
@@ -37,6 +40,13 @@ while IFS= read -r name; do
 	[ "${#pkgs[@]}" -le "$MAX_PACKAGES" ] || { echo "too many packages" >&2; exit 2; }
 done
 [ "${#pkgs[@]}" -gt 0 ] || { echo "no packages given" >&2; exit 2; }
+
+# One install at a time (dialog vs. the automatic run), and the panel icon shows "installing"
+# while this lock is held (update-genmon.sh reads it).
+LOCK=/run/cyberbeest-feature-upgrade.lock
+exec 8>"$LOCK"
+chmod 644 "$LOCK"
+flock -w 1800 8 || { echo "another feature update is still running" >&2; exit 4; }
 
 {
 	echo "=== $(date) : feature updates: ${pkgs[*]} ==="
