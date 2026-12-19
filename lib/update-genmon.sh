@@ -311,24 +311,26 @@ case "$feature_count" in
         fi
         FEATURE_STATUS_TOOL="$(t update_genmon.feature_available)&#10;  ${feature_names_line}"
         # When they will install on their own (Cyberbeest Settings > Feature updates). Same
-        # strict parse as cyberbeest-feature-update-auto.sh; gaps mirror that script.
+        # strict parse and gaps as cyberbeest-feature-update-auto.sh.
         auto_mode="$(grep -m1 -xE 'AUTO_FEATURE_UPDATES=(off|instant|daily|weekly)' "$HOME/.config/cyberbeest/feature-updates.conf" 2>/dev/null | cut -d= -f2)"
         case "$auto_mode" in
-            instant)
-                auto_line="$(t update_genmon.feature_auto_instant)"
-                auto_line="${auto_line//REL/$next_check_rel}"
-                ;;
-            daily|weekly)
-                case "$auto_mode" in daily) auto_gap=$(( 20 * 3600 )) ;; *) auto_gap=$(( 156 * 3600 )) ;; esac
+            instant|daily|weekly)
+                case "$auto_mode" in instant) auto_gap=0 ;; daily) auto_gap=$(( 20 * 3600 )) ;; *) auto_gap=$(( 156 * 3600 )) ;; esac
                 auto_last="$(cat /var/lib/cyberbeest-feature-update.last 2>/dev/null)"
                 case "$auto_last" in ''|*[!0-9]*) auto_last=0 ;; esac
+                # They install on the first security check at or after "due" (see
+                # cyberbeest-feature-update-auto.sh); checks come every CHECK_INTERVAL_SECONDS.
                 auto_due=$(( auto_last + auto_gap ))
-                # The timer fires once a day; the first firing at or after "due" installs.
-                auto_at="$(date -d "$(systemctl show -p NextElapseUSecRealtime --value cyberbeest-feature-update.timer 2>/dev/null)" +%s 2>/dev/null)"
-                case "$auto_at" in ''|*[!0-9]*) auto_at="" ;; esac
+                auto_at="$next_check_epoch"
+                if [ -n "$auto_at" ] && [ "$auto_due" -gt "$auto_at" ]; then
+                    auto_at=$(( auto_at + (auto_due - auto_at + CHECK_INTERVAL_SECONDS - 1) / CHECK_INTERVAL_SECONDS * CHECK_INTERVAL_SECONDS ))
+                fi
                 if [ -n "$auto_at" ]; then
-                    while [ "$auto_at" -lt "$auto_due" ]; do auto_at=$(( auto_at + 86400 )); done
-                    auto_line="$(t update_genmon.feature_auto_timed)"
+                    if [ "$auto_mode" = instant ]; then
+                        auto_line="$(t update_genmon.feature_auto_instant)"
+                    else
+                        auto_line="$(t update_genmon.feature_auto_timed)"
+                    fi
                     auto_line="${auto_line//REL/$(minutes_label "$auto_at" "$now_epoch")}"
                 fi
                 ;;

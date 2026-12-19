@@ -137,13 +137,14 @@ install -o "$TARGET_USER" -g "$TARGET_USER" -m 644 \
 install -d /usr/local/lib/cyberbeest
 install -m 755 "$DIR/lib/cyberbeest-feature-upgrade-helper.sh" /usr/local/lib/cyberbeest/cyberbeest-feature-upgrade-helper.sh
 # Automatic feature updates (Cyberbeest Settings > Feature updates): the root script the timer
-# runs, plus its service/timer. The timer is always on; the script does nothing unless the
+# calls. security-update-check.sh runs it after each real check; it does nothing unless the
 # user picked a schedule in Cyberbeest Settings (a user-space flag).
 install -m 755 "$DIR/lib/cyberbeest-feature-update-auto.sh" /usr/local/lib/cyberbeest/cyberbeest-feature-update-auto.sh
-install -m 644 "$DIR/lib/cyberbeest-feature-update.service" /etc/systemd/system/cyberbeest-feature-update.service
-install -m 644 "$DIR/lib/cyberbeest-feature-update.timer" /etc/systemd/system/cyberbeest-feature-update.timer
+# (It briefly had its own daily timer; machines that got that lose it here.)
+systemctl disable --now cyberbeest-feature-update.timer >/dev/null 2>&1 || true
+rm -f /etc/systemd/system/cyberbeest-feature-update.timer /etc/systemd/system/cyberbeest-feature-update.service
+rm -rf /etc/systemd/system/cyberbeest-feature-update.timer.d
 systemctl daemon-reload
-systemctl enable --now cyberbeest-feature-update.timer
 install -m 644 "$DIR/lib/com.cyberbeest.featureupgrade.policy" /usr/share/polkit-1/actions/com.cyberbeest.featureupgrade.policy
 install -o "$TARGET_USER" -g "$TARGET_USER" -m 755 \
 	"$DIR/lib/shutdown-timer-genmon.sh" "$TARGET_HOME/.local/bin/shutdown-timer-genmon.sh"

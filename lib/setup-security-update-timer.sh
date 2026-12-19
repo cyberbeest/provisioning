@@ -334,13 +334,14 @@ fi
 final_status=0
 [ "$security_result" = ok ] || [ "$security_result" = skipped-metered ] || [ "$security_result" = interrupted ] || final_status=1
 
-# "Instant" feature updates (Cyberbeest Settings > Feature updates): right after a real check
-# that went fine, install the pending feature updates too. The script exits at once unless the
-# user picked "instant", and does its own metered/lock handling. Its failure never changes this
+# Automatic feature updates (Cyberbeest Settings > Feature updates): right after a real check
+# that went fine, install the pending feature updates too if the user's schedule (instant, or
+# daily/weekly since the last run) says so. The script exits at once otherwise, and does its own
+# metered/lock handling. Its failure never changes this
 # run's status.
 if [ "$security_result" = ok ] && [ -x /usr/local/lib/cyberbeest/cyberbeest-feature-update-auto.sh ]; then
     set_phase installing
-    /usr/local/lib/cyberbeest/cyberbeest-feature-update-auto.sh instant || true
+    /usr/local/lib/cyberbeest/cyberbeest-feature-update-auto.sh || true
 fi
 exit "$final_status"
 EOF
