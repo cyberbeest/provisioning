@@ -310,6 +310,31 @@ case "$feature_count" in
             feature_names_line="${feature_names_line} ${upg_more//N/$(( feature_count - 3 ))}"
         fi
         FEATURE_STATUS_TOOL="$(t update_genmon.feature_available)&#10;  ${feature_names_line}"
+        # When they will install on their own (Cyberbeest Settings > Feature updates). Same
+        # strict parse as cyberbeest-feature-update-auto.sh; gaps mirror that script.
+        auto_mode="$(grep -m1 -xE 'AUTO_FEATURE_UPDATES=(off|instant|daily|weekly)' "$HOME/.config/cyberbeest/feature-updates.conf" 2>/dev/null | cut -d= -f2)"
+        case "$auto_mode" in
+            instant)
+                auto_line="$(t update_genmon.feature_auto_instant)"
+                auto_line="${auto_line//REL/$next_check_rel}"
+                ;;
+            daily|weekly)
+                case "$auto_mode" in daily) auto_gap=$(( 20 * 3600 )) ;; *) auto_gap=$(( 156 * 3600 )) ;; esac
+                auto_last="$(cat /var/lib/cyberbeest-feature-update.last 2>/dev/null)"
+                case "$auto_last" in ''|*[!0-9]*) auto_last=0 ;; esac
+                auto_due=$(( auto_last + auto_gap ))
+                # The timer fires once a day; the first firing at or after "due" installs.
+                auto_at="$(date -d "$(systemctl show -p NextElapseUSecRealtime --value cyberbeest-feature-update.timer 2>/dev/null)" +%s 2>/dev/null)"
+                case "$auto_at" in ''|*[!0-9]*) auto_at="" ;; esac
+                if [ -n "$auto_at" ]; then
+                    while [ "$auto_at" -lt "$auto_due" ]; do auto_at=$(( auto_at + 86400 )); done
+                    auto_line="$(t update_genmon.feature_auto_timed)"
+                    auto_line="${auto_line//REL/$(minutes_label "$auto_at" "$now_epoch")}"
+                fi
+                ;;
+            *) auto_line="$(t update_genmon.feature_auto_off)" ;;
+        esac
+        [ -z "${auto_line:-}" ] || FEATURE_STATUS_TOOL="${FEATURE_STATUS_TOOL}&#10;${auto_line}"
         ;;
 esac
 
