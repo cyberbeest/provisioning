@@ -81,6 +81,11 @@ echo "--- Disabling chkrootkit's own daily timer (scans run from the scanner GUI
 # rkhunter's and debsums' own scheduled runs are already off by default
 # (CRON_DAILY_RUN empty, CRON_CHECK=never).
 systemctl disable --now chkrootkit.timer 2>/dev/null || true
+# Same for lynis (not installed by provisioning, but the Debian package ships
+# a daily timer whose niced audit still spawns hundreds of short-lived
+# processes; on a 2-core laptop that shows up as ~70% CPU for a few minutes,
+# and its cron-mode findings go to a root-only file nobody reads).
+systemctl disable --now lynis.timer 2>/dev/null || true
 
 echo "--- Building rkhunter's file-property baseline now, while the machine is clean ---"
 rkhunter --propupd || true
