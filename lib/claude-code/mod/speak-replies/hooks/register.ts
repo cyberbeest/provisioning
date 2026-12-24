@@ -13,17 +13,18 @@ const INSTRUCTION =
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
-    await $.command.register({ name: 'speak', description: 'Toggle spoken replies; /speak 0-100 sets volume; /speak <name> picks a voice, /speak voice lists them' })
+    await $.command.register({ name: 'speak', description: 'Toggle spoken replies; /speak 0-100 sets volume; /speak <name> picks a voice, /speak voice lists them; /speak pause N sets seconds of silence between beep and speech' })
 
     return next(e)
   })
 
   on('command.run', { command: 'speak' }, async ($, e) => {
     const arg = String((e as any).args ?? (e as any).arguments ?? '').trim()
-    const isVoice = arg !== '' && !/^\d+$/.test(arg)
-    const ran = await $.process.run(['python3', SPEAK, ...(isVoice ? ['--voice', ...arg.replace(/^voice\b/i, '').trim().split(/\s+/).filter(Boolean)] : arg ? ['--volume', arg] : ['--toggle'])])
+    const isPause = /^pause\b/i.test(arg)
+    const isVoice = !isPause && arg !== '' && !/^\d+$/.test(arg)
+    const ran = await $.process.run(['python3', SPEAK, ...(isPause ? ['--pause', ...arg.replace(/^pause\b/i, '').trim().split(/\s+/).filter(Boolean)] : isVoice ? ['--voice', ...arg.replace(/^voice\b/i, '').trim().split(/\s+/).filter(Boolean)] : arg ? ['--volume', arg] : ['--toggle'])])
 
-    return { text: isVoice ? ran.stdout.trim() : `Spoken replies: ${ran.stdout.trim() || 'toggled'}.` }
+    return { text: isVoice || isPause ? ran.stdout.trim() : `Spoken replies: ${ran.stdout.trim() || 'toggled'}.` }
   }).catch(() => ({ text: 'Could not toggle spoken replies.' }))
 
   on('turn.complete', async ($, e, next) => {

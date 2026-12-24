@@ -132,7 +132,7 @@ EOF
 
 	echo "--- Spoken replies (Piper, local) ---"
 	install -d "$TTS"
-	install -m 755 "$DIR/speak.py" "$DIR/synth.py" "$DIR/gen_sounds.py" "$TTS/"
+	install -m 755 "$DIR/speak.py" "$DIR/synth.py" "$DIR/synth_sano.py" "$DIR/gen_sounds.py" "$TTS/"
 	python3 "$TTS/gen_sounds.py"  # message-type beeps, synthesized (no audio files in the repo)
 	if [ ! -x "$TTS/venv/bin/python" ]; then
 		python3 -m venv "$TTS/venv"
@@ -147,6 +147,20 @@ EOF
 			fi
 		done
 	done
+
+	# sanoTTS voices (heart, amy): optional extra, GPL-3.0, installed from PyPI at install time. A resident
+	# server (synth_sano.py --serve) is started by the first spoken reply and unloads itself when idle.
+	echo "--- Spoken replies: sanoTTS voices (heart, amy) ---"
+	if [ ! -x "$TTS/sano-venv/bin/python" ]; then
+		python3 -m venv "$TTS/sano-venv" || echo "sanoTTS venv skipped"
+	fi
+	if [ -x "$TTS/sano-venv/bin/python" ]; then
+		"$TTS/sano-venv/bin/python" -c 'import sanotts' 2>/dev/null || \
+			"$TTS/sano-venv/bin/pip" install --quiet 'sanotts[piper]==0.7.1' || echo "sanoTTS install skipped (rc=$?)"
+		# fetch the two voices now (into ~/.cache/sanotts) so the first spoken reply works offline
+		"$TTS/sano-venv/bin/python" -c 'from sanotts import Synthesizer; [Synthesizer(v) for v in ("heart", "amy")]' \
+			|| echo "sanoTTS voice download skipped (rc=$?)"
+	fi
 
 	echo "--- speak-replies mod + settings ---"
 	MODS="$HOME/.claude/local-mods"
