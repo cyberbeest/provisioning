@@ -14,6 +14,7 @@ level and holds the zoom buttons plus a menu (Rename, Save As, Copy Image).
 """
 
 import contextlib
+import errno
 import math
 import random
 import shutil
@@ -24,6 +25,7 @@ import subprocess
 import sys
 import threading
 import time
+from urllib.parse import quote
 
 import gi
 import numpy as np
@@ -1007,6 +1009,65 @@ def favorites_list():
         return []
 
 
+def move_to_home_trash(path):
+    """Put a file into the home Wastebasket by hand, for places where GIO
+    refuses (some mounts have no Wastebasket of their own). The original is
+    only removed once the Wastebasket holds a complete copy; on any failure
+    the file stays where it was and OSError is raised."""
+    path = os.path.abspath(path)
+    trash = os.path.join(GLib.get_user_data_dir(), "Trash")
+    files_dir = os.path.join(trash, "files")
+    info_dir = os.path.join(trash, "info")
+    os.makedirs(files_dir, mode=0o700, exist_ok=True)
+    os.makedirs(info_dir, mode=0o700, exist_ok=True)
+
+    stem, ext = os.path.splitext(os.path.basename(path))
+    # Leave room for the number and ".trashinfo" within the 255-byte limit.
+    while len(os.fsencode(stem + ext)) > 230 and len(stem) > 1:
+        stem = stem[:-1]
+    number = 1
+    while True:
+        name = f"{stem}{ext}" if number == 1 else f"{stem}.{number}{ext}"
+        number += 1
+        target = os.path.join(files_dir, name)
+        info = os.path.join(info_dir, name + ".trashinfo")
+        if os.path.lexists(target):
+            continue
+        try:
+            handle = open(info, "x")
+        except FileExistsError:
+            continue
+        break
+
+    copied = False
+    try:
+        with handle:
+            handle.write("[Trash Info]\n"
+                         f"Path={quote(os.fsencode(path))}\n"
+                         f"DeletionDate={time.strftime('%Y-%m-%dT%H:%M:%S')}\n")
+        try:
+            os.rename(path, target)
+            return
+        except OSError as e:
+            if e.errno != errno.EXDEV:
+                raise
+        copied = True
+        if os.path.islink(path):
+            os.symlink(os.readlink(path), target)
+        else:
+            shutil.copyfile(path, target)
+            with contextlib.suppress(OSError):
+                shutil.copystat(path, target)
+            with open(target, "rb") as written:
+                os.fsync(written.fileno())
+        os.remove(path)
+    except OSError:
+        for leftover in ([target] if copied else []) + [info]:
+            with contextlib.suppress(OSError):
+                os.remove(leftover)
+        raise
+
+
 class LoadSpinner(Gtk.DrawingArea):
     """Arrows chasing each other around a circle, drawn while GIF frames load."""
 
@@ -1764,11 +1825,14 @@ class ImageViewerWindow(Gtk.Window):
         # own Wastebasket, so it keeps its space and stays readable there.
         try:
             home_trash = os.path.expanduser("~/.local/share/Trash")
-            if os.stat(path).st_dev != os.stat(home_trash).st_dev:
+            can_trash = Gio.File.new_for_path(path).query_info(
+                "access::can-trash", Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, None
+            ).get_attribute_boolean("access::can-trash")
+            if can_trash and os.stat(path).st_dev != os.stat(home_trash).st_dev:
                 dialog.format_secondary_text(
                     "It stays on this device, in its own Wastebasket, "
                     "until you empty it.")
-        except OSError:
+        except (OSError, GLib.Error):
             pass
         dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
         dialog.add_button("Move to Wastebasket", Gtk.ResponseType.OK)
@@ -1779,28 +1843,15 @@ class ImageViewerWindow(Gtk.Window):
             return
         try:
             Gio.File.new_for_path(path).trash(None)
-        except GLib.Error as e:
-            # No Wastebasket here (some mounted volumes): offer to delete for good.
-            ask = Gtk.MessageDialog(
-                transient_for=self, modal=True, message_type=Gtk.MessageType.WARNING,
-                text=f"\"{name}\" can't be moved to the Wastebasket",
-                secondary_text=f"{e.message}\n\nDelete it permanently instead? "
-                               "This can't be undone.",
-            )
-            ask.add_button("Cancel", Gtk.ResponseType.CANCEL)
-            ask.add_button("Delete permanently", Gtk.ResponseType.OK)
-            ask.set_default_response(Gtk.ResponseType.CANCEL)
-            response = ask.run()
-            ask.destroy()
-            if response != Gtk.ResponseType.OK:
-                return
+        except GLib.Error:
             try:
-                os.remove(path)
-            except OSError as e2:
+                move_to_home_trash(path)
+            except OSError as e:
                 error = Gtk.MessageDialog(
                     transient_for=self, modal=True, message_type=Gtk.MessageType.ERROR,
-                    buttons=Gtk.ButtonsType.CLOSE, text=f"Couldn't delete \"{name}\"",
-                    secondary_text=e2.strerror,
+                    buttons=Gtk.ButtonsType.CLOSE,
+                    text=f"\"{name}\" couldn't be moved to the Wastebasket",
+                    secondary_text=e.strerror,
                 )
                 error.run()
                 error.destroy()
