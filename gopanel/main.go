@@ -1122,6 +1122,9 @@ func panelMenu(x int, cmds chan<- string, over *item) {
 	if over != nil && over.kind == "launcher" && over.lid != "" {
 		items = append([]*menuItem{{id: 20, label: tr("Remove from panel")}, {sep: true}}, items...)
 	}
+	if over != nil && len(over.actions) > 0 {
+		items = append(append(append([]*menuItem{}, over.actions...), &menuItem{sep: true}), items...)
+	}
 	if over != nil && over.kind == "genmon" && over.pid != "" { // undoable: panel-icon.sh adds a Whisker entry to show it again
 		items = append([]*menuItem{{id: 21, label: tr("Remove from panel")}, {sep: true}}, items...)
 	}
@@ -1135,6 +1138,10 @@ func panelMenu(x int, cmds chan<- string, over *item) {
 		items:   items,
 		anchorX: x,
 		onSelect: func(mi *menuItem) {
+			if mi.id >= 100 {
+				over.runAct(int(mi.id - 100))
+				return
+			}
 			switch mi.id {
 			case 30:
 				run(exec.Command(os.ExpandEnv("$HOME/.local/bin/memory-details.py")))

@@ -177,6 +177,14 @@ func newLauncherItem(path string) *item {
 	it.img = loadIcon(icon)
 	it.hl = true
 	it.tip, it.title = l.name, l.name
+	for i, a := range l.actions {
+		it.actions = append(it.actions, &menuItem{id: int32(100 + i), label: strings.ReplaceAll(a.name, "_", "__")})
+	}
+	it.runAct = func(i int) {
+		c := *l
+		c.exec = l.actions[i].exec
+		run(c.command())
+	}
 	if l.comment != "" && l.comment != l.name {
 		it.tip += "\n" + l.comment
 	}
