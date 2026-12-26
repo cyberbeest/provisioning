@@ -34,7 +34,7 @@ See PROTOCOL.md. Shared code: `scanner/` (vertical LED scanners), `procinfo/` (t
 
 ## Running next to the XFCE panel
 
-Right-click on empty panel space (separators, launchers, clock) opens a menu with Panel settings. `xfce-panel-watchdog` (lib/xfce-panel-watchdog.sh) relaunches
+Right-click on empty panel space (separators, launchers, clock) opens a menu with Panel settings. A launcher whose .desktop file declares `Actions=` lists those first. `xfce-panel-watchdog` (lib/xfce-panel-watchdog.sh) relaunches
 a dead xfce4-panel unless `$XDG_RUNTIME_DIR/cyberbeest-xfce-panel-stopped` exists (gopanel no longer
 offers a menu entry to create it). Scripts that reload the panel
 (lib/xfce-panel-reload.sh, panel-icon toggles) ignore the marker. The Whisker entry
