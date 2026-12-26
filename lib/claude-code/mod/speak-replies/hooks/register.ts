@@ -18,6 +18,13 @@ export const register: Register = on => {
     return next(e)
   })
 
+  // In the chat view, show the spoken line in bold instead of its tags. Drawing only:
+  // the stored message keeps them, so speak.py still finds the line.
+  on('ui.render', { component: 'AssistantMessage' }, ($, e, next) => {
+    const text = e.props.text.replace(/<spoken(?:\s[^>]*)?>\s*([\s\S]*?)\s*<\/spoken>/g, '**$1**')
+    return text === e.props.text ? next(e) : next({ ...e, props: { ...e.props, text } })
+  })
+
   on('command.run', { command: 'speak' }, async ($, e) => {
     const arg = String((e as any).args ?? (e as any).arguments ?? '').trim()
     const isPause = /^pause\b/i.test(arg)
