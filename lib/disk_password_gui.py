@@ -189,6 +189,15 @@ def change_luks_passphrase(device, slot, old_password, new_password):
 RECORD_INITIAL_PASSWORD = "/usr/local/sbin/cyberbeest-record-initial-password"
 
 
+def announce_password_change():
+    """Tells a still-open password nag (cyberbeest-password-nag.py) to re-check."""
+    try:
+        with open(os.path.join(GLib.get_user_runtime_dir(), "cyberbeest-password-changed"), "w"):
+            pass
+    except OSError:
+        pass
+
+
 def record_as_temporary(ptype, value):
     """Marks a just-set password as temporary, arming the login-time nag
     (cyberbeest-password-nag.py) to prompt for it to be changed later --
@@ -1275,6 +1284,8 @@ class PasswordWindow(Gtk.Window):
             rec_ok, rec_error = record_as_temporary(ptype, new)
             if not rec_ok:
                 message = f"{message}\n\n{t('pw.mark_temp_failed')} {rec_error}"
+        if success:
+            announce_password_change()
         GLib.idle_add(self._on_change_done, success, message)
 
     def _on_change_done(self, success, message):

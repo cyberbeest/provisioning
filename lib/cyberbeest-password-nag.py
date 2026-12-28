@@ -19,17 +19,23 @@ immediately without showing anything.
 
 import os
 import subprocess
+import threading
 
 import gi
 
 gi.require_version("Gtk", "3.0")
-from gi.repository import Gtk
+from gi.repository import GLib, Gtk
 
 from i18n import t
 
 CHECKER = "/usr/local/sbin/cyberbeest-check-default-passwords"
 CHANGE_GUI = os.path.expanduser("~/.local/bin/cyberbeest-change-password")
 DISMISS_FILE = os.path.expanduser("~/.config/cyberbeest/password-nag-dismissed")
+
+# Touched by cyberbeest-change-password after every successful change.
+# /etc/shadow additionally catches a login password changed by other means.
+CHANGE_STAMP = os.path.join(GLib.get_user_runtime_dir(), "cyberbeest-password-changed")
+RECHECK = 1000
 
 TITLES = {"master": t("pw.master_title"), "short": t("pw.short_title")}
 
@@ -52,6 +58,17 @@ def run_check():
         key, _, value = line.partition("=")
         result[key.strip()] = value.strip()
     return result
+
+
+def change_fingerprint():
+    """Cheap to poll, unlike the checker itself (which derives the LUKS key)."""
+    marks = []
+    for path in (CHANGE_STAMP, "/etc/shadow"):
+        try:
+            marks.append(os.stat(path).st_mtime_ns)
+        except OSError:
+            marks.append(None)
+    return marks
 
 
 def load_dismissed():
@@ -78,8 +95,35 @@ def still_pending(check, dismissed):
     return pending
 
 
-def show_nag(pending):
-    """Returns ("change", ptype), ("keep", ptype), or ("later", None)."""
+def watch_for_changes(dialog, pending, dismissed, seen):
+    """Closes the open nag as soon as it is out of date: a password was changed
+    elsewhere while it was showing. Returns the GLib source id to remove."""
+    state = {"seen": seen, "busy": False}
+
+    def recheck():
+        check = run_check()
+
+        def apply():
+            state["busy"] = False
+            if check and still_pending(check, dismissed) != pending:
+                dialog.response(RECHECK)
+            return False
+
+        GLib.idle_add(apply)
+
+    def poll():
+        now = change_fingerprint()
+        if now != state["seen"] and not state["busy"]:
+            state["seen"] = now
+            state["busy"] = True
+            threading.Thread(target=recheck, daemon=True).start()
+        return True
+
+    return GLib.timeout_add(500, poll)
+
+
+def show_nag(pending, dismissed, seen):
+    """Returns ("change", ptype), ("keep", ptype), ("recheck", None) or ("later", None)."""
     dialog = Gtk.MessageDialog(
         message_type=Gtk.MessageType.WARNING,
         text=t("nag.title"),
@@ -109,13 +153,17 @@ def show_nag(pending):
     dialog.add_button(t("nag.stop_nagging"), next_id)
     action_for_response[next_id] = ("stop", None)
 
+    watch = watch_for_changes(dialog, pending, dismissed, seen)
     response = dialog.run()
+    GLib.source_remove(watch)
     dialog.destroy()
     # Pump pending events so the dialog window actually disappears before a
     # potentially slow subprocess (the change-password GUI) starts.
     while Gtk.events_pending():
         Gtk.main_iteration()
 
+    if response == RECHECK:
+        return ("recheck", None)
     return action_for_response.get(response, ("later", None))
 
 
@@ -147,12 +195,16 @@ def main():
         return
     dismissed = load_dismissed()
     while True:
+        seen = change_fingerprint()  # before the check, so no change slips between
         check = run_check()
         pending = still_pending(check, dismissed)
         if not pending:
             return
 
-        action, ptype = show_nag(pending)
+        action, ptype = show_nag(pending, dismissed, seen)
+
+        if action == "recheck":
+            continue
 
         if action == "change":
             subprocess.run([CHANGE_GUI, "--tab", ptype])
