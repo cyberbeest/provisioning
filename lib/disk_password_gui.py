@@ -338,7 +338,7 @@ PASSWORD_TYPES = {
         "requires_current": True,
         "change": lambda old, new: change_luks_passphrase(DEVICE, 0, old, new),
         "word_count": 3,
-        "min_length": 12,
+        "min_length": 4,
         # With word entry switched on (Boot Screen tab) the boot prompt's
         # keyscript normalizes what is typed, so the new passphrase is stored
         # in that canonical word form and must consist of several words.
@@ -351,7 +351,7 @@ PASSWORD_TYPES = {
         "requires_current": True,
         "change": change_user_password_and_sync_vm,
         "word_count": 2,
-        "min_length": 5,
+        "min_length": 4,
     },
 }
 
