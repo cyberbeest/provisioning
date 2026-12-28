@@ -30,9 +30,7 @@ STATE="$HOME/.local/share/cyberbeest"
 LOG="$STATE/claude-code-install.log"
 mkdir -p "$STATE"
 WORK="$HOME/claude"
-TTS="$HOME/.local/share/claude-tts"
 APPS="$HOME/.local/share/applications"
-HF=https://huggingface.co/rhasspy/piper-voices/resolve/main
 
 if ! zenity --question --default-cancel --width=560 \
 	--title="$(t claude.warn_title)" \
@@ -130,30 +128,9 @@ EOF
 	echo "--- Panel launchers (blue icons, only if missing) ---"
 	bash "$DIR/panel-launchers.sh" add || echo "panel launchers skipped (rc=$?)"
 
-	echo "--- Spoken replies (Piper, local) ---"
-	install -d "$TTS"
-	install -m 755 "$DIR/speak.py" "$DIR/synth.py" "$DIR/gen_sounds.py" "$TTS/"
-	python3 "$TTS/gen_sounds.py"  # message-type beeps, synthesized (no audio files in the repo)
-	if [ ! -x "$TTS/venv/bin/python" ]; then
-		python3 -m venv "$TTS/venv"
-	fi
-	"$TTS/venv/bin/python" -c 'import piper' 2>/dev/null || "$TTS/venv/bin/pip" install --quiet 'piper-tts==1.8.0'
-	for v in en/en_GB/alan/medium/en_GB-alan-medium de/de_DE/thorsten/medium/de_DE-thorsten-medium; do
-		n="$(basename "$v")"
-		for ext in onnx onnx.json; do
-			if [ ! -s "$TTS/$n.$ext" ]; then
-				curl -fsSL -o "$TTS/$n.$ext.part" "$HF/$v.$ext"
-				mv "$TTS/$n.$ext.part" "$TTS/$n.$ext"
-			fi
-		done
-	done
+	bash "$DIR/spoken-replies.sh"
 
-	echo "--- speak-replies mod + settings ---"
-	MODS="$HOME/.claude/local-mods"
-	install -d "$MODS/.claude-plugin" "$MODS/mods"
-	cp -r "$DIR/mod/speak-replies" "$MODS/mods/"
-	sed -i "s#@HOME@#$HOME#g" "$MODS/mods/speak-replies/hooks/register.ts"
-	cp "$DIR/mod/marketplace.json" "$MODS/.claude-plugin/marketplace.json"
+	echo "--- speak-replies settings ---"
 	python3 - "$HOME" <<'PY'
 import json, os, sys
 home = sys.argv[1]

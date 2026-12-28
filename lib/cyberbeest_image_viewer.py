@@ -14,6 +14,7 @@ level and holds the zoom buttons plus a menu (Rename, Save As, Copy Image).
 """
 
 import contextlib
+import errno
 import math
 import random
 import shutil
@@ -24,6 +25,7 @@ import subprocess
 import sys
 import threading
 import time
+from urllib.parse import quote
 
 import gi
 import numpy as np
@@ -306,6 +308,40 @@ def estimated_decoded_mb(path):
         return None
 
 
+def _decode_to_file(path, out_path):
+    """Child-process side of load_frames_subprocess: header line, then raw RGBA frames."""
+    import json
+
+    frames, size = load_frames(path)
+    with open(out_path, "wb") as f:
+        f.write(json.dumps({"size": list(size), "durations": [d for _i, d in frames]}).encode() + b"\n")
+        for img, _d in frames:
+            f.write(img.tobytes())
+
+
+def load_frames_subprocess(path):
+    """load_frames() with the decoding done in a child process (no GIL sharing)."""
+    import json
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="cyberbeest-frames-") as tmp:
+        out = os.path.join(tmp, "frames.raw")
+        subprocess.run(
+            [sys.executable, os.path.abspath(sys.argv[0]), "--decode-frames", path, out],
+            check=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        )
+        with open(out, "rb") as f:
+            header = json.loads(f.readline())
+            data = f.read()
+    w, h = header["size"]
+    step = w * h * 4
+    view = memoryview(data)
+    return [
+        (Image.frombuffer("RGBA", (w, h), view[i * step:(i + 1) * step], "raw", "RGBA", 0, 1), d)
+        for i, d in enumerate(header["durations"])
+    ]
+
+
 def load_prefetch(path):
     """Like load_frames, but an animated GIF yields only its first frame.
 
@@ -385,8 +421,13 @@ class Prefetcher:
             return
         try:
             nbytes = sum(f.size[0] * f.size[1] * 4 for f, _ in frames)
-            self.cache[path] = (_file_key(path), frames, native_size, nbytes, False)
-        except OSError:
+            # A GIF held as just its preview frame must still load its animation later.
+            partial = False
+            if len(frames) == 1 and path.lower().endswith(".gif"):
+                with Image.open(path) as img:
+                    partial = getattr(img, "n_frames", 1) > 1
+            self.cache[path] = (_file_key(path), frames, native_size, nbytes, partial)
+        except (OSError, UnidentifiedImageError):
             return
         self._announce()
 
@@ -726,6 +767,7 @@ def make_cpu_image_widget(frames):
         state["frames"] = new_frames
         state["idx"] = 0
         state["size"] = None
+        state["pixbufs"] = []
         state["generation"] += 1
         state["paused"] = False
         if len(new_frames) > 1:
@@ -965,6 +1007,127 @@ def favorites_list():
                 "ORDER BY favorite_added DESC").fetchall()
     except sqlite3.Error:
         return []
+
+
+def move_to_home_trash(path):
+    """Put a file into the home Wastebasket by hand, for places where GIO
+    refuses (some mounts have no Wastebasket of their own). The original is
+    only removed once the Wastebasket holds a complete copy; on any failure
+    the file stays where it was and OSError is raised."""
+    path = os.path.abspath(path)
+    trash = os.path.join(GLib.get_user_data_dir(), "Trash")
+    files_dir = os.path.join(trash, "files")
+    info_dir = os.path.join(trash, "info")
+    os.makedirs(files_dir, mode=0o700, exist_ok=True)
+    os.makedirs(info_dir, mode=0o700, exist_ok=True)
+
+    stem, ext = os.path.splitext(os.path.basename(path))
+    # Leave room for the number and ".trashinfo" within the 255-byte limit.
+    while len(os.fsencode(stem + ext)) > 230 and len(stem) > 1:
+        stem = stem[:-1]
+    number = 1
+    while True:
+        name = f"{stem}{ext}" if number == 1 else f"{stem}.{number}{ext}"
+        number += 1
+        target = os.path.join(files_dir, name)
+        info = os.path.join(info_dir, name + ".trashinfo")
+        if os.path.lexists(target):
+            continue
+        try:
+            handle = open(info, "x")
+        except FileExistsError:
+            continue
+        break
+
+    copied = False
+    try:
+        with handle:
+            handle.write("[Trash Info]\n"
+                         f"Path={quote(os.fsencode(path))}\n"
+                         f"DeletionDate={time.strftime('%Y-%m-%dT%H:%M:%S')}\n")
+        try:
+            os.rename(path, target)
+            return
+        except OSError as e:
+            if e.errno != errno.EXDEV:
+                raise
+        copied = True
+        if os.path.islink(path):
+            os.symlink(os.readlink(path), target)
+        else:
+            shutil.copyfile(path, target)
+            with contextlib.suppress(OSError):
+                shutil.copystat(path, target)
+            with open(target, "rb") as written:
+                os.fsync(written.fileno())
+        os.remove(path)
+    except OSError:
+        for leftover in ([target] if copied else []) + [info]:
+            with contextlib.suppress(OSError):
+                os.remove(leftover)
+        raise
+
+
+class LoadSpinner(Gtk.DrawingArea):
+    """Arrows chasing each other around a circle, drawn while GIF frames load."""
+
+    SIZE = 34
+    ARROWS = 3
+
+    def __init__(self):
+        super().__init__()
+        self.set_size_request(self.SIZE, self.SIZE)
+        self.angle = 0.0
+        self.tick_id = None
+        self.connect("draw", self.on_draw)
+
+    def start(self):
+        if self.tick_id is None:
+            self.last = time.monotonic()
+            self.tick_id = self.add_tick_callback(self._tick)
+        self.show()
+
+    def stop(self):
+        if self.tick_id is not None:
+            self.remove_tick_callback(self.tick_id)
+            self.tick_id = None
+        self.hide()
+
+    def _tick(self, _w, _clock):
+        now = time.monotonic()
+        self.angle = (self.angle + (now - self.last) * 2 * math.pi * 0.9) % (2 * math.pi)
+        self.last = now
+        self.queue_draw()
+        return GLib.SOURCE_CONTINUE
+
+    def on_draw(self, _w, cr):
+        s = self.SIZE
+        cx = cy = s / 2
+        r = s / 2 - 6
+        # Dark disc so the arrows read on any image.
+        cr.arc(cx, cy, s / 2 - 1, 0, 2 * math.pi)
+        cr.set_source_rgba(0, 0, 0, 0.55)
+        cr.fill()
+        cr.set_source_rgba(1, 1, 1, 0.95)
+        cr.set_line_width(2.2)
+        cr.set_line_cap(1)  # round
+        seg = 2 * math.pi / self.ARROWS
+        for i in range(self.ARROWS):
+            a0 = self.angle + i * seg
+            a1 = a0 + seg * 0.6
+            cr.new_path()
+            cr.arc(cx, cy, r, a0, a1)
+            cr.stroke()
+            # Arrowhead at the leading end, pointing along the motion.
+            tx, ty = cx + r * math.cos(a1), cy + r * math.sin(a1)
+            dx, dy = -math.sin(a1), math.cos(a1)
+            nx, ny = math.cos(a1), math.sin(a1)
+            cr.move_to(tx + dx * 4, ty + dy * 4)
+            cr.line_to(tx - dx * 1 + nx * 3.5, ty - dy * 1 + ny * 3.5)
+            cr.line_to(tx - dx * 1 - nx * 3.5, ty - dy * 1 - ny * 3.5)
+            cr.close_path()
+            cr.fill()
+        return False
 
 
 TOOLTIP_TIMEOUT_MS = 1500
@@ -1321,11 +1484,18 @@ class ImageViewerWindow(Gtk.Window):
         # On the label itself, ahead of its own handler (which would select a word).
         self.caption_label.connect("button-press-event", self.on_caption_click)
         self.caption_event.connect("button-press-event", self.on_caption_click)
-        self.caption_entry = Gtk.Entry(placeholder_text="Caption (Enter to save, Esc to cancel)", xalign=0.5)
-        self.caption_entry.connect("activate", lambda _e: self.finish_caption_edit(save=True))
-        self.caption_entry.connect("key-press-event", self.on_caption_key)
-        self.caption_entry.connect("focus-out-event", self.on_caption_focus_out)
-        self.caption_entry.connect("populate-popup", self.on_caption_popup)
+        # Multi-line: Enter inserts a newline, Ctrl+Enter saves, Esc cancels.
+        # caption_entry is the scrolled container (what gets shown/hidden);
+        # caption_view is the text view inside it.
+        self.caption_view = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, justification=Gtk.Justification.CENTER)
+        self.caption_view.connect("key-press-event", self.on_caption_key)
+        self.caption_view.connect("focus-out-event", self.on_caption_focus_out)
+        self.caption_view.connect("populate-popup", self.on_caption_popup)
+        self.caption_entry = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER,
+                                                vscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
+                                                propagate_natural_height=True, max_content_height=160)
+        self.caption_entry.add(self.caption_view)
+        self.caption_view.show()
         self._caption_menu_open = False
         self._caption_confirming = False
         self._caption_closing = False
@@ -1368,6 +1538,15 @@ class ImageViewerWindow(Gtk.Window):
         self.exit_fullscreen_button.set_no_show_all(True)
         overlay.add_overlay(self.exit_fullscreen_button)
 
+        self.load_spinner = LoadSpinner()
+        self.load_spinner.set_halign(Gtk.Align.END)
+        self.load_spinner.set_valign(Gtk.Align.START)
+        self.load_spinner.set_margin_top(44)
+        self.load_spinner.set_margin_end(22)
+        self.load_spinner.set_no_show_all(True)
+        overlay.add_overlay(self.load_spinner)
+        overlay.set_overlay_pass_through(self.load_spinner, True)
+
         self.image_widget = None
         self.set_zoom_size = None
         self.set_frames = None
@@ -1381,6 +1560,7 @@ class ImageViewerWindow(Gtk.Window):
         self.drag_state = None
         self._last_nav_time = 0
         self.frames = None
+        self._gif_loading = False
         self.set_bar_collapsed(os.path.exists(BAR_COLLAPSED_FILE), remember=False)
         self.load_image(path, set_initial_size=True)
 
@@ -1431,6 +1611,10 @@ class ImageViewerWindow(Gtk.Window):
 
         self.fullscreen_button = _icon_button("view-fullscreen-symbolic", "Enter Fullscreen (F11)", self.toggle_fullscreen)
         bar.pack_end(self.fullscreen_button, False, False, 0)
+
+        delete_button = _icon_button("user-trash-symbolic", "Delete (Del)", self.show_delete_dialog)
+        delete_button.set_margin_end(12)
+        bar.pack_end(delete_button, False, False, 0)
 
         for child in bar.get_children():
             child.show_all()
@@ -1488,16 +1672,20 @@ class ImageViewerWindow(Gtk.Window):
 
     def edit_caption(self):
         self.caption_event.hide()
-        self.caption_entry.set_text(self.caption)
+        self.caption_view.get_buffer().set_text(self.caption)
         self.caption_bar.show()
         self.caption_entry.show()
-        self.caption_entry.grab_focus()
-        self.caption_entry.set_position(-1)
+        self.caption_view.grab_focus()
+        self.caption_view.get_buffer().place_cursor(self.caption_view.get_buffer().get_end_iter())
+
+    def _caption_text(self):
+        buf = self.caption_view.get_buffer()
+        return buf.get_text(buf.get_start_iter(), buf.get_end_iter(), False)
 
     def finish_caption_edit(self, save):
         if not self.caption_entry.get_visible():
             return
-        text = self.caption_entry.get_text()
+        text = self._caption_text()
         # Hiding the focused entry fires its focus-out synchronously, while it
         # still counts as visible; without this that would save a discard.
         self._caption_closing = True
@@ -1524,7 +1712,7 @@ class ImageViewerWindow(Gtk.Window):
             def restore():
                 self._caption_menu_open = False
                 if self.caption_entry.get_visible():
-                    self.caption_entry.grab_focus_without_selecting()
+                    self.caption_view.grab_focus()
                 return False
             GLib.idle_add(restore)
         menu.connect("hide", closed)
@@ -1539,16 +1727,19 @@ class ImageViewerWindow(Gtk.Window):
         if event.keyval == Gdk.KEY_Escape:
             self.discard_caption_edit()
             return True
+        if event.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and event.state & Gdk.ModifierType.CONTROL_MASK:
+            self.finish_caption_edit(save=True)
+            return True
         return False
 
     def discard_caption_edit(self):
         # Nothing typed: just leave. Otherwise ask before throwing it away.
-        if self.caption_entry.get_text().strip() == self.caption:
+        if self._caption_text().strip() == self.caption:
             self.finish_caption_edit(save=False)
         elif self._confirm_discard_caption():
             self.finish_caption_edit(save=False)
         else:
-            self.caption_entry.grab_focus_without_selecting()
+            self.caption_view.grab_focus()
 
     def _confirm_discard_caption(self):
         # The dialog takes focus; _caption_confirming keeps that from
@@ -1634,11 +1825,14 @@ class ImageViewerWindow(Gtk.Window):
         # own Wastebasket, so it keeps its space and stays readable there.
         try:
             home_trash = os.path.expanduser("~/.local/share/Trash")
-            if os.stat(path).st_dev != os.stat(home_trash).st_dev:
+            can_trash = Gio.File.new_for_path(path).query_info(
+                "access::can-trash", Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, None
+            ).get_attribute_boolean("access::can-trash")
+            if can_trash and os.stat(path).st_dev != os.stat(home_trash).st_dev:
                 dialog.format_secondary_text(
                     "It stays on this device, in its own Wastebasket, "
                     "until you empty it.")
-        except OSError:
+        except (OSError, GLib.Error):
             pass
         dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
         dialog.add_button("Move to Wastebasket", Gtk.ResponseType.OK)
@@ -1649,15 +1843,19 @@ class ImageViewerWindow(Gtk.Window):
             return
         try:
             Gio.File.new_for_path(path).trash(None)
-        except GLib.Error as e:
-            error = Gtk.MessageDialog(
-                transient_for=self, modal=True, message_type=Gtk.MessageType.ERROR,
-                buttons=Gtk.ButtonsType.CLOSE, text=f"Couldn't delete \"{name}\"",
-                secondary_text=e.message,
-            )
-            error.run()
-            error.destroy()
-            return
+        except GLib.Error:
+            try:
+                move_to_home_trash(path)
+            except OSError as e:
+                error = Gtk.MessageDialog(
+                    transient_for=self, modal=True, message_type=Gtk.MessageType.ERROR,
+                    buttons=Gtk.ButtonsType.CLOSE,
+                    text=f"\"{name}\" couldn't be moved to the Wastebasket",
+                    secondary_text=e.strerror,
+                )
+                error.run()
+                error.destroy()
+                return
         favorite_bury(path, "deleted")
         del self.folder_images[self.index]
         if not self.folder_images:
@@ -1704,11 +1902,21 @@ class ImageViewerWindow(Gtk.Window):
     def _set_title_and_tooltip(self, path):
         filename = path.rsplit("/", 1)[-1]
         title_stem = filename.rsplit(".", 1)[0] if "." in filename else filename
-        self.set_title(f"{title_stem} - Cyberbeest Images")
+        folder = os.path.basename(os.path.dirname(os.path.abspath(path)))
+        where = f" in {folder}" if folder else ""
+        self.set_title(f"{title_stem}{where} - Cyberbeest Images")
         native_w, native_h = self.native_size
         self._tooltip_text = (
             f"{path}\n{native_w} × {native_h}\n{human_file_size(os.path.getsize(path))}"
         )
+        if self.frames and len(self.frames) > 1 and not self._gif_loading:
+            durations = [d for _f, d in self.frames]
+            fps = 1000 * len(durations) / sum(durations)
+            fps_text = f"{fps:.1f}".rstrip("0").rstrip(".")
+            uneven = len(set(durations)) > 1
+            self._tooltip_text += (
+                f"\n{len(durations)} frames, " + (f"average {fps_text} fps" if uneven else f"{fps_text} fps")
+            )
 
     def _show_tooltip(self):
         if not getattr(self.image_widget, "_tooltip_hooked", False):
@@ -1821,11 +2029,12 @@ class ImageViewerWindow(Gtk.Window):
         if entry is not None:
             _key, frames, native_size, _nbytes, partial = entry
         else:
-            frames, native_size = load_frames(path)
+            frames, native_size, partial = load_prefetch(path)
         # A GIF shown from its preloaded first frame gets its animation right after.
         if self.frames and self.shown_path and self.shown_path != path and os.path.exists(self.shown_path) and len(self.frames) == 1:
             self.prefetcher.keep(self.shown_path, self.frames, self.native_size)
         self.shown_path = path
+        self._gif_loading = bool(partial)
         target_w, target_h = target_display_size(native_size)
         self.frames = frames
         self.native_size = native_size
@@ -1887,16 +2096,42 @@ class ImageViewerWindow(Gtk.Window):
         # whatever zoom level was left over from the previous one.
         self.zoom_mode = "fit"
         self._apply_fit(self.scroller.get_allocation())
+        self._gif_loading = bool(partial)
         if partial:
-            GLib.idle_add(self._load_full_animation, path)
+            self._start_full_animation_load(path)
+        else:
+            self.load_spinner.stop()
         self._schedule_prefetch()
 
-    def _load_full_animation(self, path):
-        if self.shown_path == path and self.frames is not None:
-            frames, _size = load_frames(path)
+    def _start_full_animation_load(self, path):
+        self.load_spinner.set_margin_top(6 if not self.expand_button.get_visible() else 44)
+        self.load_spinner.set_margin_end(22 if self.expand_button.get_visible() else 18)
+        self.load_spinner.start()
+
+        def work():
+            # Decoded in a child process: a Python decode thread in this one
+            # holds the GIL and makes the spinner stall.
+            try:
+                frames = load_frames_subprocess(path)
+            except Exception:
+                frames = None
+            GLib.idle_add(self._load_full_animation, path, frames)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _load_full_animation(self, path, frames=None):
+        if self.shown_path != path:
+            return False  # a newer image owns the spinner now
+        self._gif_loading = False
+        self.load_spinner.stop()
+        if frames is not None and self.frames is not None:
             self.frames = frames
             self.set_frames(frames)
+            # The widget re-renders its frames at the current size.
+            self._last_fit_size = None
+            self._apply_fit(self.scroller.get_allocation())
             self.copy_frame_item.set_sensitive(len(frames) > 1)
+            self._set_title_and_tooltip(path)
         return False
 
     def _schedule_prefetch(self):
@@ -1905,9 +2140,41 @@ class ImageViewerWindow(Gtk.Window):
         neighbours.discard(self.shown_path)
         self.prefetcher.schedule(neighbours)
 
+    def _rescan_folder(self):
+        """Re-read the folder so new, removed and renamed files show up. The
+        position stays at the current image, or where it was if that is gone."""
+        current = self.current_path()
+        try:
+            fresh = folder_images_by_date(current)
+        except OSError:
+            return
+        if not fresh:
+            return
+        if current in fresh:
+            self.index = fresh.index(current)
+        else:
+            # Current file vanished: land on the first image that was after it.
+            old_mtime = None
+            try:
+                old_mtime = os.path.getmtime(current)
+            except OSError:
+                pass
+            self.index = min(self.index, len(fresh) - 1)
+            if old_mtime is not None:
+                def mtime(q):
+                    try:
+                        return os.path.getmtime(q)
+                    except OSError:
+                        return 0
+                self.index = next((i for i, q in enumerate(fresh) if mtime(q) >= old_mtime), len(fresh) - 1)
+        self.folder_images = fresh
+        # Cached neighbours are checked against the file on take(); entries
+        # for files no longer in the folder go with the next schedule().
+
     def show_offset(self, offset):
         if not self.folder_images:
             return
+        self._rescan_folder()
         self.index = (self.index + offset) % len(self.folder_images)
         self.load_image(self.folder_images[self.index])
 
@@ -2031,6 +2298,12 @@ class ImageViewerWindow(Gtk.Window):
         menu.popup_at_pointer(event)
 
     def on_image_button_press(self, widget, event):
+        # The image takes no keyboard focus, so a click on it would not end the
+        # caption edit by itself.
+        if self.caption_entry.get_visible():
+            self.finish_caption_edit(save=True)
+            if event.button == 1:
+                return True
         if event.button == 1:
             if event.type == Gdk.EventType._2BUTTON_PRESS:
                 self.toggle_fullscreen()
@@ -2165,6 +2438,9 @@ def _check_self_modified(self_path, initial_mtime):
 
 
 def main():
+    if len(sys.argv) == 4 and sys.argv[1] == "--decode-frames":
+        _decode_to_file(sys.argv[2], sys.argv[3])
+        return
     if len(sys.argv) != 2:
         print(f"usage: {sys.argv[0]} <image path>", file=sys.stderr)
         sys.exit(1)

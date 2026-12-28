@@ -11,8 +11,10 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -87,6 +89,7 @@ type whisker struct {
 	loaded bool
 
 	favIDs, recentIDs            []string
+	recentLoaded                 bool // recentIDs was read from recentFile (else a note would overwrite the file)
 	catIdx                       int
 	query                        []rune
 	qpos, qanc                   int    // caret and selection anchor in query (equal: nothing selected)
@@ -303,7 +306,71 @@ var whiskerID = "201"
 func (w *whisker) refreshConfig() {
 	w.cfg = xfconfAll()
 	w.favIDs = w.prop("favorites")
-	w.recentIDs = w.prop("recent")
+	w.recentIDs = w.loadRecent()
+}
+
+// recentFile holds the Recently Used list. It lives outside xfce4-panel's xfconf channel, which
+// updates rewrite (wiping the list); nothing in provisioning touches this file.
+func recentFile() string {
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".local/share/gopanel/recent-apps")
+}
+
+// loadRecent reads the list from recentFile: one "unixtime<TAB>desktop-id" per line, newest first.
+// A line without a time (hand-edited) counts as time 0. If the file doesn't exist yet, it adopts
+// the list from the old xfconf property once and writes it out.
+func (w *whisker) loadRecent() []string {
+	w.recentLoaded = true
+	b, err := os.ReadFile(recentFile())
+	if err != nil {
+		if w.cfg == nil {
+			w.cfg = xfconfAll()
+		}
+		old := w.prop("recent")
+		if len(old) > 0 && os.IsNotExist(err) {
+			saveRecent(old)
+		}
+		return old
+	}
+	var ids []string
+	times := map[string]int64{}
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		id, ts := line, int64(0)
+		if i := strings.IndexByte(line, '\t'); i >= 0 {
+			ts, _ = strconv.ParseInt(strings.TrimSpace(line[:i]), 10, 64)
+			id = strings.TrimSpace(line[i+1:])
+		}
+		ids = append(ids, id)
+		times[id] = ts
+	}
+	recentMu.Lock()
+	recentTimes = times
+	recentMu.Unlock()
+	return ids
+}
+
+var (
+	recentMu    sync.Mutex
+	recentTimes = map[string]int64{} // when each listed app was last used or installed
+)
+
+func saveRecent(ids []string) {
+	recentMu.Lock()
+	defer recentMu.Unlock()
+	var sb strings.Builder
+	for _, id := range ids {
+		fmt.Fprintf(&sb, "%d\t%s\n", recentTimes[id], id)
+	}
+	path := recentFile()
+	os.MkdirAll(filepath.Dir(path), 0o755)
+	tmp := path + ".tmp"
+	if os.WriteFile(tmp, []byte(sb.String()), 0o644) == nil {
+		os.Rename(tmp, path)
+	}
 }
 
 func (w *whisker) cmdFromCfg(key, def string) string {
@@ -346,6 +413,7 @@ func (w *whisker) open(anchorX int) {
 		w.loadData()
 	}
 	w.refreshConfig()
+	w.noteInstalls()
 	if w.bc != nil {
 		weatherOpened(w.bc.out)
 	}
@@ -393,6 +461,7 @@ func (w *whisker) open(anchorX int) {
 	xproto.MapWindow(w.c, wid)
 	w.win, w.isOpen = wid, true
 	whiskerOpen.Store(true)
+	whiskerCenter.Store(fmt.Sprintf("%d %d", w.x+whW/2, w.y+whH/2))
 	w.back, _ = xproto.NewPixmapId(w.c)
 	xproto.CreatePixmap(w.c, w.scr.RootDepth, w.back, xproto.Drawable(wid), whW, whH)
 	w.superArmed, w.superRel = !w.superHeld(), 0
@@ -409,6 +478,9 @@ func (w *whisker) grabKeyboard() {
 
 // whiskerOpen tells the control socket ("whisker?") whether the menu is up: Dictate then types into its search box.
 var whiskerOpen atomic.Bool
+
+// whiskerCenter is the middle of the open menu ("x y"), for the control socket's "whisker-pos": Dictate puts its popup on the same monitor.
+var whiskerCenter atomic.Value
 
 // loadKeymap reads the keyboard mapping of n keycodes; also after a MappingNotify, since xdotool
 // remaps a spare keycode to type characters the layout lacks (umlauts).
@@ -465,7 +537,18 @@ func (w *whisker) rebuildList() {
 	}
 	switch {
 	case w.catIdx == catQuick:
-		apps(w.entriesByIDs(w.recentIDs))
+		for _, id := range w.recentIDs {
+			if cid, ok := strings.CutPrefix(id, "cmd:"); ok { // a command run through the menu
+				for i := range w.allCmds {
+					if w.allCmds[i].ID == cid {
+						rows = append(rows, wrow{kind: rowCmd, hit: &w.allCmds[i]})
+						break
+					}
+				}
+			} else if e := w.byID[id]; e != nil {
+				rows = append(rows, wrow{kind: rowApp, e: e})
+			}
+		}
 		nRecent := len(rows)
 		apps(w.entriesByIDs(w.favIDs))
 		w.setPanes(rows, nRecent)
@@ -504,7 +587,7 @@ func (w *whisker) setPanes(rows []wrow, split int) {
 		return
 	}
 	w.panes = []pane{
-		{title: tr("Recently Used"), empty: tr("No recently used applications"), y: 0, h: h / 2, to: split},
+		{title: tr("Recently used or installed"), empty: tr("No recently used applications"), y: 0, h: h / 2, to: split},
 		{title: tr("Favorites"), empty: tr("No favorites yet"), y: h / 2, h: h - h/2, from: split, to: len(rows)},
 	}
 }
@@ -583,9 +666,13 @@ func (w *whisker) searchRows() []wrow {
 
 // onButler takes a matcher result for the current query; older ones are dropped.
 func (w *whisker) onButler(r butlerResult) {
-	if r.ran && r.ok && r.app != "" {
-		if e := w.byID[r.app]; e != nil {
-			w.noteRecent(e.ID)
+	if r.ran && r.ok {
+		if r.app != "" {
+			if e := w.byID[r.app]; e != nil {
+				w.noteRecent(e.ID)
+			}
+		} else if r.id != "" {
+			w.noteRecent("cmd:" + r.id)
 		}
 	}
 	if r.weather { // a new weather reading for the header
@@ -692,14 +779,53 @@ func (w *whisker) search(q string) []scoredEntry {
 			hits = append(hits, scoredEntry{e, s})
 		}
 	}
-	// stable by score (entries are already name-sorted)
+	// by score; within a score the recently used apps come first (most recent first), the rest
+	// keep their name order (entries are already name-sorted)
+	recent := map[string]int{}
+	for i, id := range w.recentIDs {
+		recent[id] = i
+	}
+	rank := func(e *appmenu.Entry) int {
+		if r, ok := recent[e.ID]; ok {
+			return r
+		}
+		return len(recent) + 1
+	}
 	var out []scoredEntry
 	for s := 100; s > 0; s-- {
+		var group []scoredEntry
 		for _, h := range hits {
 			if h.s == s {
-				out = append(out, h)
+				group = append(group, h)
 			}
 		}
+		sort.SliceStable(group, func(i, j int) bool { return rank(group[i].e) < rank(group[j].e) })
+		out = append(out, group...)
+	}
+	return firefoxDefaultFirst(out)
+}
+
+// firefoxDefaultFirst: the two Firefox entries ("protected" / "unprotected", see
+// lib/jail-apply.sh) sort alphabetically, which is unrelated to which one is the user's default.
+// browser-sandbox.desktop is always the default one (its name follows the jail mode), so when both
+// are near the top and the other one comes first, swap them. Only at equal score, so the list
+// stays ordered by score.
+func firefoxDefaultFirst(out []scoredEntry) []scoredEntry {
+	const top = 8
+	def, other := -1, -1
+	for i, h := range out {
+		if i >= top {
+			break
+		}
+		switch h.e.ID {
+		case "browser-sandbox.desktop":
+			def = i
+		case "browser-unsandboxed.desktop":
+			other = i
+		}
+	}
+	if def >= 0 && other >= 0 && other < def && out[def].s == out[other].s {
+		out[def], out[other] = out[other], out[def]
 	}
 	return out
 }
@@ -1220,26 +1346,99 @@ func absInt(n int) int {
 
 // noteLauncherStart lists an app started from a panel launcher under Recently Used: the launcher's
 // file name is usually the desktop id, otherwise the app with the same command line is taken.
-func (w *whisker) noteLauncherStart(path, exec string) {
+func (w *whisker) noteLauncherStart(path, exec, name string) {
 	if e := w.byID[filepath.Base(path)]; e != nil {
 		w.noteRecent(e.ID)
 		return
 	}
+	want := execKey(exec)
 	for _, e := range w.all {
-		if e.Exec == exec {
+		if e.Exec == exec || (want != "" && execKey(e.Exec) == want) {
+			w.noteRecent(e.ID)
+			return
+		}
+	}
+	for _, e := range w.all {
+		if name != "" && e.Name == name {
 			w.noteRecent(e.ID)
 			return
 		}
 	}
 }
 
-func (w *whisker) noteRecent(id string) {
-	max := 10
-	if v := w.prop("recent-items-max"); len(v) == 1 {
-		if n := atoi(v, 10); n > 0 {
-			max = n
+// execKey reduces an Exec line to its command and arguments without field codes (%U, %f...)
+// and without the directory of the command, so "/opt/x/app %U" and "app" compare equal.
+func execKey(exec string) string {
+	var f []string
+	for _, t := range strings.Fields(exec) {
+		if len(t) == 2 && t[0] == '%' {
+			continue
+		}
+		f = append(f, t)
+	}
+	if len(f) == 0 {
+		return ""
+	}
+	f[0] = filepath.Base(f[0])
+	return strings.Join(f, " ")
+}
+
+// knownAppsFile lists the desktop ids the menu has already seen; one that shows up later was installed since.
+func knownAppsFile() string {
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".config/cyberbeest/whisker-known-apps")
+}
+
+// noteInstalls lists apps installed since the last look under Recently Used. The first run only
+// records what is there, so a machine doesn't start with every app marked as new.
+func (w *whisker) noteInstalls() {
+	path := knownAppsFile()
+	known := map[string]bool{}
+	b, err := os.ReadFile(path)
+	first := err != nil
+	for _, id := range strings.Split(string(b), "\n") {
+		if id != "" {
+			known[id] = true
 		}
 	}
+	var fresh []string
+	for _, e := range w.all {
+		if !known[e.ID] {
+			known[e.ID] = true
+			fresh = append(fresh, e.ID)
+		}
+	}
+	if len(fresh) == 0 {
+		return
+	}
+	if !first {
+		sort.Strings(fresh)
+		for _, id := range fresh {
+			w.noteInstalled(id)
+		}
+	}
+	ids := make([]string, 0, len(known))
+	for id := range known {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	os.MkdirAll(filepath.Dir(path), 0o755)
+	os.WriteFile(path, []byte(strings.Join(ids, "\n")+"\n"), 0o644)
+}
+
+// recentMax is the length of the Recently Used list; the old Xfce Whisker recent-items-max
+// setting (10) is deliberately ignored.
+func (w *whisker) recentMax() int { return 50 }
+
+// noteInstalled puts a freshly installed app at the top, stamped with the time it was noticed,
+// so it is easy to find and start.
+func (w *whisker) noteInstalled(id string) { w.noteRecent(id) }
+
+func (w *whisker) noteRecent(id string) {
+	if !w.recentLoaded { // a launch before the menu was first opened must not replace the saved list
+		w.recentIDs = w.loadRecent()
+	}
+	max := w.recentMax()
 	ids := []string{id}
 	for _, r := range w.recentIDs {
 		if r != id && len(ids) < max {
@@ -1247,7 +1446,10 @@ func (w *whisker) noteRecent(id string) {
 		}
 	}
 	w.recentIDs = ids
-	go setXfconfArray("/plugins/plugin-"+whiskerID+"/recent", ids)
+	recentMu.Lock()
+	recentTimes[id] = time.Now().Unix()
+	recentMu.Unlock()
+	saveRecent(ids)
 }
 
 // setXfconfArray stores a string array property in xfce4-panel's channel.

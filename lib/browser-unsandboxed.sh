@@ -64,11 +64,11 @@ de*)
 	T_CLOSE_TITLE="Browser läuft bereits"
 	T_CLOSE_TEXT="Bitte zuerst den Browser schließen, dann diese Funktion erneut starten."
 	T_ASK_TITLE="Browser ohne Schutz starten?"
-	T_ASK_TEXT="Der Browser läuft dann ohne seine Schutzumgebung (Sandbox). Webseiten haben mehr Möglichkeiten, auf Ihren Computer zuzugreifen.\n\nNur für vertrauenswürdige Seiten verwenden, etwa für eine Anmeldung. Sobald Sie den Browser schließen, ist der Schutz wieder aktiv."
+	T_ASK_TEXT="Der Browser läuft dann ohne seine Schutzumgebung (Sandbox). Webseiten haben mehr Möglichkeiten, auf deinen Computer zuzugreifen.\n\nNur für vertrauenswürdige Seiten verwenden, etwa für eine Anmeldung. Sobald du den Browser schließt, ist der Schutz wieder aktiv."
 	T_START="Ohne Schutz starten"
 	T_CANCEL="Abbrechen"
 	T_BANNER_TITLE="Firefox ohne Schutz"
-	T_BANNER_TEXT="Die rote Werkzeugleiste zeigt: Der Browser läuft ohne Schutzumgebung. Schließen Sie ihn, um den Schutz wieder zu aktivieren."
+	T_BANNER_TEXT="Die rote Werkzeugleiste zeigt: Der Browser läuft ohne Schutzumgebung. Schließe ihn, um den Schutz wieder zu aktivieren."
 	;;
 *)
 	T_CLOSE_TITLE="Browser is already running"
@@ -87,15 +87,22 @@ if pgrep -u "$(id -u)" -x firefox-esr >/dev/null; then
 	exit 1
 fi
 
-zenity --question --width=420 --icon-name=dialog-warning \
+# Quiet mode: the user chose "no jail for Firefox" as the default, so there is
+# nothing to warn about and no red toolbar. Warning + red toolbar only appear
+# when this is a one-off exception to a jailed default.
+. "$HOME/bin/jail-lib.sh" 2>/dev/null || jail_enabled() { return 0; }
+QUIET=0
+jail_enabled firefox || QUIET=1
+
+[ "$QUIET" = 1 ] || zenity --question --width=420 --icon-name=dialog-warning \
 	--title="$T_ASK_TITLE" --text="$T_ASK_TEXT" \
 	--ok-label="$T_START" --cancel-label="$T_CANCEL" || exit 0
 
 echo $$ > "$MARK"
-set_marker true
+[ "$QUIET" = 1 ] || set_marker true
 trap 'rm -f "$MARK"; set_marker false' EXIT
 # The red toolbar is the lasting reminder; this just explains it once.
-notify-send --icon=dialog-warning --expire-time=15000 "$T_BANNER_TITLE" "$T_BANNER_TEXT" 2>/dev/null
+[ "$QUIET" = 1 ] || notify-send --icon=dialog-warning --expire-time=15000 "$T_BANNER_TITLE" "$T_BANNER_TEXT" 2>/dev/null
 
 # Not exec: the cleanup above must run when Firefox exits.
 /usr/bin/firefox-esr "$@"

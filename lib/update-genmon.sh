@@ -13,27 +13,39 @@ STATUS_FILE=/var/lib/security-update-status
 APPS_STATUS_FILE=/var/lib/security-update-apps-status
 PHASE_FILE=/run/security-update-check.phase
 
-# Renders as "N min ago" / "in N min" of now, in whole minutes.
+# Renders as "N min ago" / "in N min" of now: whole minutes, then hours
+# from 2 h on, then days from 2 d on.
 minutes_label() {
-    local target_epoch="$1" now_epoch="$2" diff mins
+    local target_epoch="$1" now_epoch="$2" diff secs mins unit n label
     diff=$(( now_epoch - target_epoch ))
-    if [ "$diff" -ge 0 ]; then
-        mins=$(( diff / 60 ))
-        if [ "$mins" -eq 0 ]; then
-            t update_genmon.right_now
-        else
-            local label; label="$(t update_genmon.min_ago)"
-            echo "${label//N/$mins}"
-        fi
-    else
-        mins=$(( (-diff) / 60 ))
-        if [ "$mins" -eq 0 ]; then
-            t update_genmon.right_now
-        else
-            local label; label="$(t update_genmon.in_min)"
-            echo "${label//N/$mins}"
-        fi
+    secs=$diff
+    [ "$secs" -ge 0 ] || secs=$(( -diff ))
+    mins=$(( secs / 60 ))
+    if [ "$mins" -eq 0 ]; then
+        t update_genmon.right_now
+        return
     fi
+    if [ "$mins" -ge 2880 ]; then
+        unit=d; n=$(( mins / 1440 ))
+    elif [ "$mins" -ge 120 ]; then
+        unit=h; n=$(( mins / 60 ))
+    else
+        unit=min; n=$mins
+    fi
+    if [ "$diff" -ge 0 ]; then
+        case "$unit" in
+            d) label="$(t update_genmon.days_ago)" ;;
+            h) label="$(t update_genmon.hours_ago)" ;;
+            *) label="$(t update_genmon.min_ago)" ;;
+        esac
+    else
+        case "$unit" in
+            d) label="$(t update_genmon.in_days)" ;;
+            h) label="$(t update_genmon.in_hours)" ;;
+            *) label="$(t update_genmon.in_min)" ;;
+        esac
+    fi
+    echo "${label//N/$n}"
 }
 
 now_epoch="$(date +%s)"
@@ -130,6 +142,11 @@ fi
 if [ "$unit_state" = active ] || [ "$unit_state" = activating ]; then
     phase="$(cat "$PHASE_FILE" 2>/dev/null)"
     [ -n "$phase" ] || phase="checking"
+elif { exec 9>>"${XDG_CACHE_HOME:-$HOME/.cache}/cyberbeest-feature-upgrade.lock" && { if flock -n 9; then flock -u 9; false; else true; fi; }; } 2>/dev/null \
+     || { exec 8</run/cyberbeest-feature-upgrade.lock && { if flock -n 8; then flock -u 8; false; else true; fi; }; } 2>/dev/null; then
+    # The "Run feature updates" dialog holds the first lock from the moment you click Install;
+    # the root helper holds the second while any feature install runs (also the automatic ones).
+    phase="installing"
 elif [ "$awaiting_first_check" = true ]; then
     phase="checking"
 elif [ -n "$last_check_epoch" ] && [ $(( now_epoch - last_check_epoch )) -gt $(( CHECK_INTERVAL_SECONDS * 2 )) ]; then
@@ -179,6 +196,27 @@ ICON_NETWORK_ERROR=/usr/share/icons/Tango/24x24/status/network-error.png
 ICON_UPGRADE_ERROR=/usr/share/icons/Tango/24x24/status/dialog-error.png
 ICON_METERED=/usr/share/icons/Tango/24x24/status/network-idle.png
 ICON_OK="$HOME/.local/share/update-genmon-icons/ok-check.png"
+# Same check with an orange "!" badge: all good, but feature updates are waiting.
+ICON_OK_FEATURE="$HOME/.local/share/update-genmon-icons/ok-check-feature.png"
+
+# Feature updates = packages with a newer version that don't come from a *-security
+# suite (the security pass installs those on its own); same rule as
+# lib/feature_upgrades.py. Cached against the apt lists/dpkg status mtimes: genmon
+# runs often and `apt list` is slow.
+upg_cache="${XDG_CACHE_HOME:-$HOME/.cache}/update-genmon-feature-updates"
+upg_key="$(stat -c %Y /var/lib/dpkg/status /var/lib/apt/lists 2>/dev/null | paste -sd-)"
+feature_count=""
+feature_names=""
+if [ -r "$upg_cache" ] && [ "$(sed -n 1p "$upg_cache")" = "$upg_key" ] && [ -n "$(sed -n 2p "$upg_cache")" ]; then
+    feature_count="$(sed -n 2p "$upg_cache")"
+    feature_names="$(sed -n 3p "$upg_cache")"
+else
+    feature_all="$(LC_ALL=C apt list --upgradable 2>/dev/null | awk -F/ 'NF>1 {split($2,a," "); if (a[1] !~ /-security/) print $1}')"
+    feature_count="$(printf '%s' "$feature_all" | grep -c .)"
+    feature_names="$(printf '%s\n' "$feature_all" | grep . | head -3 | paste -sd, | sed 's/,/, /g')"
+    mkdir -p "${upg_cache%/*}" 2>/dev/null
+    printf '%s\n%s\n%s\n' "$upg_key" "$feature_count" "$feature_names" > "$upg_cache" 2>/dev/null
+fi
 
 if [ "$phase" = installing ]; then
     img="$ICON_INSTALLING"
@@ -223,6 +261,11 @@ elif [ "$overdue" = true ]; then
 else
     img="$ICON_OK"
     tool="$(t update_genmon.all_good)"
+    case "$feature_count" in
+        ''|*[!0-9]*|0) ;;
+        *) img="$ICON_OK_FEATURE"
+           tool="$(t update_genmon.all_good_features)" ;;
+    esac
 fi
 
 if [ -n "$last_run_duration" ]; then
@@ -256,6 +299,47 @@ if [ -n "$apps_check_epoch" ]; then
     tool="${tool}&#10;${apps_line}"
 fi
 
+# Separate "Feature updates" tooltip section, empty when nothing is pending.
+FEATURE_STATUS_TOOL=""
+case "$feature_count" in
+    ''|*[!0-9]*|0) ;;
+    *)
+        feature_names_line="$feature_names"
+        if [ "$feature_count" -gt 3 ]; then
+            upg_more="$(t update_genmon.upgradable_more)"
+            feature_names_line="${feature_names_line} ${upg_more//N/$(( feature_count - 3 ))}"
+        fi
+        FEATURE_STATUS_TOOL="$(t update_genmon.feature_available)&#10;  ${feature_names_line}"
+        # When they will install on their own (Cyberbeest Settings > Feature updates). Same
+        # strict parse and gaps as cyberbeest-feature-update-auto.sh.
+        auto_mode="$(grep -m1 -xE 'AUTO_FEATURE_UPDATES=(off|instant|daily|weekly)' "$HOME/.config/cyberbeest/feature-updates.conf" 2>/dev/null | cut -d= -f2)"
+        case "$auto_mode" in
+            instant|daily|weekly)
+                case "$auto_mode" in instant) auto_gap=0 ;; daily) auto_gap=$(( 20 * 3600 )) ;; *) auto_gap=$(( 156 * 3600 )) ;; esac
+                auto_last="$(cat /var/lib/cyberbeest-feature-update.last 2>/dev/null)"
+                case "$auto_last" in ''|*[!0-9]*) auto_last=0 ;; esac
+                # They install on the first security check at or after "due" (see
+                # cyberbeest-feature-update-auto.sh); checks come every CHECK_INTERVAL_SECONDS.
+                auto_due=$(( auto_last + auto_gap ))
+                auto_at="$next_check_epoch"
+                if [ -n "$auto_at" ] && [ "$auto_due" -gt "$auto_at" ]; then
+                    auto_at=$(( auto_at + (auto_due - auto_at + CHECK_INTERVAL_SECONDS - 1) / CHECK_INTERVAL_SECONDS * CHECK_INTERVAL_SECONDS ))
+                fi
+                if [ -n "$auto_at" ]; then
+                    if [ "$auto_mode" = instant ]; then
+                        auto_line="$(t update_genmon.feature_auto_instant)"
+                    else
+                        auto_line="$(t update_genmon.feature_auto_timed)"
+                    fi
+                    auto_line="${auto_line//REL/$(minutes_label "$auto_at" "$now_epoch")}"
+                fi
+                ;;
+            *) auto_line="$(t update_genmon.feature_auto_off)" ;;
+        esac
+        [ -z "${auto_line:-}" ] || FEATURE_STATUS_TOOL="${FEATURE_STATUS_TOOL}&#10;${auto_line}"
+        ;;
+esac
+
 SECURITY_STATUS_IMG="$img"
 SECURITY_STATUS_TOOL="$tool"
 SECURITY_STATUS_CLICK="${SELF_DIR}/update-genmon-view-log.py"
@@ -265,6 +349,10 @@ SECURITY_STATUS_CLICK="${SELF_DIR}/update-genmon-view-log.py"
 # standalone genmon output when run directly, not when sourced.
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
     echo "<img>${SECURITY_STATUS_IMG}</img>"
-    echo "<tool>${SECURITY_STATUS_TOOL}</tool>"
+    if [ -n "$FEATURE_STATUS_TOOL" ]; then
+        echo "<tool>${SECURITY_STATUS_TOOL}&#10;&#10;<b>$(t update_genmon.feature_heading)</b>&#10;${FEATURE_STATUS_TOOL}</tool>"
+    else
+        echo "<tool>${SECURITY_STATUS_TOOL}</tool>"
+    fi
     echo "<click>${SECURITY_STATUS_CLICK}</click>"
 fi

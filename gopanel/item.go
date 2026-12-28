@@ -20,6 +20,8 @@ type item struct {
 	name     string // helper name, for kind "helper"
 	lid      string // launcher: id of its xfce4-panel plugin, and its entry in that plugin's items
 	lfile    string
+	actions  []*menuItem // launcher: its desktop actions, first in the right-click menu
+	runAct   func(i int) // runs actions[i]
 	x, w     int
 	expand   bool
 	want     func() int          // expanding items: widest useful width (nil = takes whatever is left)

@@ -6,6 +6,7 @@ import logging
 import math
 import os
 import sys
+import queue
 import threading
 import time
 
@@ -168,6 +169,10 @@ class SettingsDialog(QDialog):
         ))
         self.form.addRow(_("Unload when idle:"), self.local_idle_box)
 
+        self.duck_box = QCheckBox(_("Turn other sound down while dictating"))
+        self.duck_box.setChecked(bool(self.cfg.get("duck_audio", True)))
+        self.duck_box.setToolTip(_("Music, videos and the like fade down while you hold the key and fade back in afterwards."))
+        self.form.addRow("", self.duck_box)
         self.meter_box = QCheckBox(_("Show a level meter while dictating"))
         self.meter_box.setChecked(bool(self.cfg.get("recording_meter", True)))
         self.meter_box.setToolTip(_("A small meter in the top right corner that moves while the program hears you speak.\nClick it to stop dictating."))
@@ -276,6 +281,7 @@ class SettingsDialog(QDialog):
             "local_stt_num_threads": int(self.local_threads_box.value()),
             "local_stt_idle_minutes": int(self.local_idle_box.value()),
             "dictation_notifications": self.notify_box.isChecked(),
+            "duck_audio":            self.duck_box.isChecked(),
             "recording_meter":       self.meter_box.isChecked(),
             "vad_highpass":          self.hum_box.isChecked(),
             "corrections":           self.corr_box.currentData(),
@@ -765,6 +771,11 @@ class MainWindow(QMainWindow):
         self.bridge.model_done.connect(self.on_model_done)
         self._model_downloading = False
         self._download_event = None     # set when the running download has finished
+        self._turn_cond = threading.Condition()   # dictations are transcribed and pasted in recording order
+        self._next_ticket = 0
+        self._serving = 0
+        self._paste_queue = queue.Queue()   # one consumer, so pastes also keep their order
+        threading.Thread(target=self._paste_loop, daemon=True).start()
         self._waiting_dictations = 0    # recordings waiting for that download
         self.key_held = False
         self.combo = False
@@ -774,6 +785,9 @@ class MainWindow(QMainWindow):
         self._last_other = None
 
         self.press_time = 0.0
+        self._phys_down = False      # hotkey physically down, stamped in the listener thread
+        self._phys_press_t = 0.0
+        self._phys_release_t = 0.0
 
         self._meter = None           # LiveMeter feeding the meter window while recording
         self._meter_window = MeterWindow(self.stop_by_click)
@@ -973,11 +987,13 @@ class MainWindow(QMainWindow):
             if self.cfg["mode"] == "ptt":
                 hold["started"] = True
                 core.open_whisker_for_hold()
+                self._stamp_phys_press()
                 self.bridge.hotkey_press.emit()
 
         def on_press(k):
             try:
                 if k in self._target_keys:
+                    self._stamp_phys_press()
                     self.bridge.hotkey_press.emit()
                 elif hold_on and k in super_keys:
                     if hold["timer"] is None and not hold["started"]:
@@ -994,16 +1010,30 @@ class MainWindow(QMainWindow):
         def on_release(k):
             try:
                 if k in self._target_keys:
+                    self._stamp_phys_release()
                     self.bridge.hotkey_release.emit()
                 elif hold_on and k in super_keys:
                     cancel_hold()
                     if hold["started"]:
                         hold["started"] = False
+                        self._stamp_phys_release()
                         self.bridge.hotkey_release.emit()
             except Exception:
                 pass
 
         self.listener = _make_listener(on_press, on_release)
+
+    # The hotkey signals reach on_press/on_release through the Qt event loop, which can be
+    # busy (start_recording blocks for a few hundred ms). The hold length is therefore
+    # measured from these stamps, taken the moment the listener thread sees the key.
+    def _stamp_phys_press(self):
+        if not self._phys_down:
+            self._phys_down = True
+            self._phys_press_t = time.monotonic()
+
+    def _stamp_phys_release(self):
+        self._phys_down = False
+        self._phys_release_t = time.monotonic()
 
     def set_hotkey_enabled(self, on):
         """Tray menu switch: turns the dictation hotkey on or off."""
@@ -1171,11 +1201,15 @@ class MainWindow(QMainWindow):
             return
         self.key_held = True
         self.combo = False
+        # A press that interrupts a spoken reply is often just a tap to silence it, so the
+        # model load waits until the hold proves to be a dictation (see start_recording).
+        self._defer_preload = core.spoken_reply_playing()
         core.stop_spoken_reply()
         if self._click_session and self.recording_active:
             self.stop_by_click()   # started with a click on the icon: the hotkey stops it too
             return
-        self.press_time = time.monotonic()
+        now = time.monotonic()
+        self.press_time = self._phys_press_t if 0 <= now - self._phys_press_t < 2.0 else now
         if self.cfg["mode"] == "ptt":
             if self.start_recording():
                 self.recording_active = True
@@ -1212,7 +1246,9 @@ class MainWindow(QMainWindow):
             return
         if not self.recording_active:
             return
-        duration = time.monotonic() - self.press_time
+        released = self._phys_release_t if self._phys_release_t >= self.press_time else time.monotonic()
+        duration = released - self.press_time
+        core.log.info("hotkey held %.2fs", duration)
         if duration < core.MIN_HOLD_S:
             # Discard branch also blocks on recorder.stop() → freeze. Offload.
             self._discard_take()
@@ -1267,10 +1303,22 @@ class MainWindow(QMainWindow):
         requested = time.monotonic()
         if self._lab_dialog is not None:
             self._lab_dialog.cancel.set()   # the lab must not slow down a dictation
+        if self.cfg.get("duck_audio", True):
+            core.ducker.duck()
         self._ensure_model()   # a missing model downloads while the user speaks
         # Reload the model if it was unloaded while idle; the load runs while
         # the user speaks. Also restarts the idle countdown.
-        self._preload_local_if_needed()
+        if getattr(self, "_defer_preload", False) and not click:
+            pressed = self.press_time
+            def _late_preload():
+                if (self.recording_active and self.press_time == pressed
+                        and (self._phys_down or self.cfg["mode"] != "ptt")):
+                    self._preload_local_if_needed()
+            t = threading.Timer(max(0.0, core.MIN_HOLD_S - (time.monotonic() - pressed)), _late_preload)
+            t.daemon = True
+            t.start()
+        else:
+            self._preload_local_if_needed()
         meter = None
         if self.cfg.get("recording_meter", True) and self._meter_available():
             import local_stt
@@ -1279,6 +1327,7 @@ class MainWindow(QMainWindow):
             self.recorder.start(tap=meter.feed if meter else None, requested=requested)
         except Exception as e:
             core.log.exception("could not open the microphone")
+            core.ducker.restore()
             if meter:
                 meter.close()
             self.on_error(_("Microphone: {err}").format(err=e))
@@ -1307,6 +1356,7 @@ class MainWindow(QMainWindow):
         return local_stt.VAD_MODEL.exists()
 
     def _hide_meter(self):
+        core.ducker.restore()   # every way a recording ends passes here
         self._meter_window.stop()
         meter, self._meter = self._meter, None
         if meter:
@@ -1474,7 +1524,7 @@ class MainWindow(QMainWindow):
             if target == "":
                 self.keep_in_test_window(typed)   # nothing to type into
             else:
-                threading.Thread(target=self._paste, args=(typed, target), daemon=True).start()
+                self._paste_queue.put((typed, target))
             self.last_text = text
             self._clear_timer.start()   # restarts the countdown
         self.set_status("ready", _("Ready"))
@@ -1486,6 +1536,14 @@ class MainWindow(QMainWindow):
         if note is not None and key == "default" and not note.cancelled.is_set():
             note.cancelled.set()
             threading.Thread(target=note.close, daemon=True).start()
+
+    def _paste_loop(self):
+        while True:
+            typed, target = self._paste_queue.get()
+            try:
+                self._paste(typed, target)
+            except Exception:
+                core.log.exception("paste failed")
 
     def _paste(self, typed, target):
         if not core.type_text(typed, target):
@@ -1658,8 +1716,10 @@ def main():
     app.setQuitOnLastWindowClosed(False)   # the panel icon is the whole UI
     if not QSystemTrayIcon.isSystemTrayAvailable():
         core.log.warning("no system tray: Dictate works through its hotkey only")
+    core.ducker.restore_now()   # volumes a crashed run left turned down
     win = MainWindow()  # noqa: F841 (kept alive by the event loop)
     rc = app.exec()
+    core.ducker.restore_now()
     # A transcription still running on its worker thread (native onnx code)
     # would keep the process alive through interpreter shutdown, so leave
     # without waiting for it.

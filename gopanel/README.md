@@ -34,10 +34,9 @@ See PROTOCOL.md. Shared code: `scanner/` (vertical LED scanners), `procinfo/` (t
 
 ## Running next to the XFCE panel
 
-Right-click on empty panel space (separators, launchers, clock) opens a menu: Start/Stop XFCE
-panel, Restart/Quit this panel. `xfce-panel-watchdog` (lib/xfce-panel-watchdog.sh) relaunches
-a dead xfce4-panel, so Stop writes `$XDG_RUNTIME_DIR/cyberbeest-xfce-panel-stopped`, which the
-watchdog respects until Start removes it (or the next login). Scripts that reload the panel
+Right-click on empty panel space (separators, launchers, clock) opens a menu with Panel settings. A launcher whose .desktop file declares `Actions=` lists those first. `xfce-panel-watchdog` (lib/xfce-panel-watchdog.sh) relaunches
+a dead xfce4-panel unless `$XDG_RUNTIME_DIR/cyberbeest-xfce-panel-stopped` exists (gopanel no longer
+offers a menu entry to create it). Scripts that reload the panel
 (lib/xfce-panel-reload.sh, panel-icon toggles) ignore the marker. The Whisker entry
 "Cyberbeest Panel (experimental)" (cyberbeest-gopanel.desktop) starts this panel; a second
 instance refuses to start.
@@ -79,7 +78,7 @@ installing 69- there would put the installed build first in `~/.local/bin`, so d
   desynchronise and hang the next reply.
 - Control and helper sockets are reachable by same-uid jailed apps: commands carry no data,
   nothing can launch anything. Helpers can draw into the panel, though.
-- Popups (popup.go, popups_ui.go): clock click = month calendar, volume click = slider + mute + mixer
+- Popups (popup.go, popup_content.go): clock click = month calendar, volume click = slider + mute + mixer
   (right click = pavucontrol). `gopanel calendar|volume` toggles them, e.g. for testing.
 - Power button click = battery text + brightness slider (logind SetBrightness; scroll on the button
   also changes it) + links to power settings; `gopanel power` toggles it.

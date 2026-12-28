@@ -64,7 +64,7 @@ remove_all() {
 	fi
 	pkill -f '[c]laude-sudo-helper-gui.sh' || true
 	pkill -f '[c]laude-sessions-gui.py' || true
-	pkill -f '[c]laude-tts/(speak|synth).py' || true
+	pkill -f '[c]laude-tts/(speak|synth|synth_sano).py' || true
 	# Bracket trick: the pattern must not match this script's own command line.
 	rem="$(pgrep -f '\.local/bin/clau[d]e|\.local/share/clau[d]e/versions/' || true)"
 	[ -n "$rem" ] && { kill $rem 2>/dev/null; sleep 1; kill -9 $rem 2>/dev/null; } || true
@@ -117,7 +117,7 @@ PY
 	rm -f -- "$APPS/claude-code-url-handler.desktop"
 
 	echo "--- Cyberbeest additions ---"
-	rm -rf --one-file-system -- "$HOME/.local/share/claude-tts"
+	rm -rf --one-file-system -- "$HOME/.local/share/claude-tts" "$HOME/.cache/sanotts"
 	rm -f -- "$HOME/.config/autostart/claude-sudo-helper-gui.desktop" \
 		"$APPS/cyberbeest-claude-code.desktop" "$APPS/cyberbeest-claude-sessions.desktop" \
 		"$HOME/.local/share/icons/hicolor/256x256/apps/claude-code.png" \

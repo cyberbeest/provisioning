@@ -81,6 +81,11 @@ echo "--- Disabling chkrootkit's own daily timer (scans run from the scanner GUI
 # rkhunter's and debsums' own scheduled runs are already off by default
 # (CRON_DAILY_RUN empty, CRON_CHECK=never).
 systemctl disable --now chkrootkit.timer 2>/dev/null || true
+# Same for lynis (not installed by provisioning, but the Debian package ships
+# a daily timer whose niced audit still spawns hundreds of short-lived
+# processes; on a 2-core laptop that shows up as ~70% CPU for a few minutes,
+# and its cron-mode findings go to a root-only file nobody reads).
+systemctl disable --now lynis.timer 2>/dev/null || true
 
 echo "--- Building rkhunter's file-property baseline now, while the machine is clean ---"
 rkhunter --propupd || true
@@ -92,6 +97,18 @@ sed "s|__TARGET_USER__|$TARGET_USER|g; s|__TARGET_HOME__|$TARGET_HOME|g" \
   > /usr/local/lib/cyberbeest/cyberbeest-scanner-helper.sh
 chmod 755 /usr/local/lib/cyberbeest/cyberbeest-scanner-helper.sh
 install -m 644 "$DIR/lib/com.cyberbeest.scanner.policy" /usr/share/polkit-1/actions/com.cyberbeest.scanner.policy
+
+echo "--- Installing shared scan modules and the boot-stick scan mode ---"
+# scan_priority.py is used by the in-machine helper above too. The rest is
+# what the Cyberbeest boot stick runs: the live image is a snapshot of a
+# provisioned machine, so putting it here is what gets it onto the stick
+# (remaster-live-stick.sh adds only the autostart entry).
+install -m 644 "$DIR/lib/scan_priority.py" "$DIR/lib/interpret_results.py" \
+  "$DIR/lib/manifest_diff.py" /usr/local/lib/cyberbeest/
+install -m 755 "$DIR/lib/cyberbeest-stick-scan.sh" \
+  "$DIR/lib/cyberbeest-stick-scan-launch.sh" \
+  "$DIR/lib/cyberbeest_scanner_gui.py" /usr/local/lib/cyberbeest/
+install -m 644 "$DIR/lib/cyberbeest-stick-scan.desktop" /usr/local/lib/cyberbeest/
 
 echo "--- Installing GUI + support modules to $TARGET_HOME/.local/... ---"
 install -d -o "$TARGET_USER" -g "$TARGET_USER" "$TARGET_HOME/.local/bin"

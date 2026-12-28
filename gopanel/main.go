@@ -32,7 +32,7 @@ import (
 	"gopanel/proto"
 )
 
-const version = "0.23.8"
+const version = "0.23.14"
 
 // startupQuiet is how long after launch new icons appear without a glow: the panel is still
 // filling up then.
@@ -243,6 +243,18 @@ func main() {
 		}
 	}
 	draw := func(it *item) {
+		if swapped { // it.x/it.w are a replica's right now: the main panel repaints after the swap is undone
+			if activeRep != nil {
+				activeRep.drawItem(it, true)
+			}
+			deferMainDraw(it)
+			for _, r := range replicas {
+				if r != activeRep {
+					r.drawItem(it, true)
+				}
+			}
+			return
+		}
 		drawTo(it, true)
 		drawReplicas(it)
 	}
@@ -327,6 +339,7 @@ func main() {
 		rebuildReplicas(monRect{x: monX, y: monY, w: monW, h: monH})
 		relayout()
 		redrawAll()
+		updateFullscreenPanels()
 	}
 	hit := func(x int16) *item {
 		for _, it := range items {
@@ -693,6 +706,9 @@ func main() {
 			for _, tb := range taskbars {
 				tb.onProperty(e)
 			}
+			if fullscreenRelevant(e) {
+				updateFullscreenPanels()
+			}
 		case xproto.MotionNotifyEvent:
 			ptrX = int(e.EventX)
 			it := hit(e.EventX)
@@ -783,6 +799,12 @@ func main() {
 		case d := <-whReady:
 			if !wh.loaded {
 				wh.setData(d)
+			}
+		case <-popupTipC:
+			popupTipShow()
+		case <-popupRefresh:
+			if curPop != nil && curPop.refresh != nil {
+				curPop.refresh()
 			}
 		case req := <-menuReqs:
 			cancelTip()
@@ -1094,21 +1116,17 @@ func unbindHelper(it *item) {
 	it.w, it.img, it.tip, it.click, it.hover = 0, nil, "", nil, nil
 }
 
-// xfcePanelRunning reports whether the stock xfce4-panel is up.
-func xfcePanelRunning() bool {
-	return exec.Command("pgrep", "-x", "xfce4-panel").Run() == nil
-}
-
-// panelMenu is the right-click menu of the panel background: switch the stock
-// XFCE panel on or off, restart or quit this panel.
+// panelMenu is the right-click menu of the panel background.
 func panelMenu(x int, cmds chan<- string, over *item) {
-	xfce := &menuItem{id: 1, label: tr("Start XFCE panel")}
-	if xfcePanelRunning() {
-		xfce = &menuItem{id: 1, label: tr("Stop XFCE panel")}
-	}
-	items := []*menuItem{{id: 4, label: tr("Panel settings…")}, {sep: true}, xfce, {sep: true}, {id: 2, label: tr("Restart this panel")}, {id: 3, label: tr("Quit this panel")}}
+	items := []*menuItem{{id: 4, label: tr("Panel settings…")}}
 	if over != nil && over.kind == "launcher" && over.lid != "" {
 		items = append([]*menuItem{{id: 20, label: tr("Remove from panel")}, {sep: true}}, items...)
+	}
+	if over != nil && len(over.actions) > 0 {
+		items = append(append(append([]*menuItem{}, over.actions...), &menuItem{sep: true}), items...)
+	}
+	if over != nil && over.kind == "genmon" && over.pid != "" { // undoable: panel-icon.sh adds a Whisker entry to show it again
+		items = append([]*menuItem{{id: 21, label: tr("Remove from panel")}, {sep: true}}, items...)
 	}
 	if over != nil && over.rc != "" && over.kind != "genmon" { // the plugin's own entry, like the XFCE panel's plugin menu
 		items = append([]*menuItem{{id: 10, label: propsLabel(over.title)}, {sep: true}}, items...)
@@ -1120,9 +1138,22 @@ func panelMenu(x int, cmds chan<- string, over *item) {
 		items:   items,
 		anchorX: x,
 		onSelect: func(mi *menuItem) {
+			if mi.id >= 100 {
+				over.runAct(int(mi.id - 100))
+				return
+			}
 			switch mi.id {
 			case 30:
 				run(exec.Command(os.ExpandEnv("$HOME/.local/bin/memory-details.py")))
+			case 21:
+				pid, title := over.pid, over.title
+				go func() {
+					bin := os.ExpandEnv("$HOME/.local/bin/panel-icon.sh")
+					if exec.Command(bin, "hide", pid, title).Run() == nil {
+						exec.Command("notify-send", "--urgency=low", "--app-name=Cyberbeest Panel", fmt.Sprintf(tr("Removed from panel: %s"), title),
+							tr("Show it again from the menu")).Run()
+					}
+				}()
 			case 20:
 				go removeLauncher(over.lid, over.lfile, over.title, cmds)
 			case 10:
@@ -1133,50 +1164,7 @@ func panelMenu(x int, cmds chan<- string, over *item) {
 				run(exec.Command(os.ExpandEnv("$HOME/.local/bin/cyberbeest-settings.py"), "--rc", over.rc, "--title", title, "--kind", over.ptype))
 			case 4:
 				run(exec.Command(os.ExpandEnv("$HOME/.local/bin/cyberbeest-settings.py"), "--tab=panel"))
-			case 1:
-				go toggleXfcePanel()
-			case 2:
-				go func() { cmds <- "restart" }()
-			case 3:
-				go func() {
-					if !xfcePanelRunning() { // never leave the desktop without a panel
-						toggleXfcePanel()
-					}
-					cmds <- "quit"
-				}()
 			}
 		},
 	}
-}
-
-// toggleXfcePanel stops or starts the stock panel. The xfce-panel-watchdog user
-// service relaunches a dead panel within seconds, so a stop leaves a marker file
-// it respects; a start removes the marker and lets the watchdog bring the panel
-// up with the proper session environment, launching it directly only if the
-// watchdog (not installed everywhere) does not.
-func toggleXfcePanel() {
-	if !xfcePanelRunning() {
-		ctlCmds <- "yield" // so its systray can own the XEmbed tray selection
-		time.Sleep(300 * time.Millisecond)
-	}
-	dir := os.Getenv("XDG_RUNTIME_DIR")
-	if dir == "" {
-		dir = os.TempDir()
-	}
-	marker := filepath.Join(dir, "cyberbeest-xfce-panel-stopped")
-	if xfcePanelRunning() {
-		os.WriteFile(marker, nil, 0o600)
-		exec.Command("xfce4-panel", "--quit").Run()
-		return
-	}
-	os.Remove(marker)
-	for i := 0; i < 14; i++ {
-		time.Sleep(500 * time.Millisecond)
-		if xfcePanelRunning() {
-			return
-		}
-	}
-	exec.Command("systemd-run", "--user", "--collect", "--quiet", "-p", "KillMode=process", // see cyberbeest-panel-choice.sh
-		"--setenv=DISPLAY", "--setenv=XAUTHORITY", "--setenv=XDG_CURRENT_DESKTOP", "--setenv=XDG_SESSION_TYPE",
-		"xfce4-panel").Run()
 }

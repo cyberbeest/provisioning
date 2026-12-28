@@ -40,8 +40,10 @@
 # Bumped 2026-10-13: reserves plugin-221 (genmon) for 11c-network-
 # connections.sh, right after the clipboard icon: a globe whose tooltip lists
 # which apps hold network connections.
+# Bumped 2026-11-28: reserves plugin-222 (genmon) for 10a-jail-mode.sh: lock icon
+# showing the app-protection (jail) mode, right after the connections globe.
 # Depends on: 07-security-update-timer.sh, 09-cyberbeest-logout-dialog.sh,
-# 10-browser-sandbox.sh, 11-xfce-panel-plugins.sh, 11a-clipboard-status.sh,
+# 10-browser-sandbox.sh, 10a-jail-mode.sh, 11-xfce-panel-plugins.sh, 11a-clipboard-status.sh,
 # 11b-mic-recording-indicator.sh, 11c-network-connections.sh.
 # Idempotent: safe to re-run (overwrites its own config files; backs up any
 # pre-existing xfce4-panel.xml the first time). Also removes any other panel
@@ -126,6 +128,24 @@ install -o "$TARGET_USER" -g "$TARGET_USER" -m 755 \
 install -o "$TARGET_USER" -g "$TARGET_USER" -m 644 "$DIR/lib/i18n.sh" "$TARGET_HOME/.local/bin/i18n.sh"
 install -d -o "$TARGET_USER" -g "$TARGET_USER" "$TARGET_HOME/.local/bin/i18n"
 install -o "$TARGET_USER" -g "$TARGET_USER" -m 644 "$DIR"/lib/i18n/strings.*.sh "$TARGET_HOME/.local/bin/i18n/"
+# "Run feature updates..." in the same menu: the GUI, the module both it and the menu
+# use, and the pkexec helper + polkit policy that do the privileged install.
+install -o "$TARGET_USER" -g "$TARGET_USER" -m 755 \
+	"$DIR/lib/cyberbeest-feature-upgrade.py" "$TARGET_HOME/.local/bin/cyberbeest-feature-upgrade.py"
+install -o "$TARGET_USER" -g "$TARGET_USER" -m 644 \
+	"$DIR/lib/feature_upgrades.py" "$TARGET_HOME/.local/bin/feature_upgrades.py"
+install -d /usr/local/lib/cyberbeest
+install -m 755 "$DIR/lib/cyberbeest-feature-upgrade-helper.sh" /usr/local/lib/cyberbeest/cyberbeest-feature-upgrade-helper.sh
+# Automatic feature updates (Cyberbeest Settings > Feature updates): the root script the timer
+# calls. security-update-check.sh runs it after each real check; it does nothing unless the
+# user picked a schedule in Cyberbeest Settings (a user-space flag).
+install -m 755 "$DIR/lib/cyberbeest-feature-update-auto.sh" /usr/local/lib/cyberbeest/cyberbeest-feature-update-auto.sh
+# (It briefly had its own daily timer; machines that got that lose it here.)
+systemctl disable --now cyberbeest-feature-update.timer >/dev/null 2>&1 || true
+rm -f /etc/systemd/system/cyberbeest-feature-update.timer /etc/systemd/system/cyberbeest-feature-update.service
+rm -rf /etc/systemd/system/cyberbeest-feature-update.timer.d
+systemctl daemon-reload
+install -m 644 "$DIR/lib/com.cyberbeest.featureupgrade.policy" /usr/share/polkit-1/actions/com.cyberbeest.featureupgrade.policy
 install -o "$TARGET_USER" -g "$TARGET_USER" -m 755 \
 	"$DIR/lib/shutdown-timer-genmon.sh" "$TARGET_HOME/.local/bin/shutdown-timer-genmon.sh"
 # panel-status-genmon.sh sources update-genmon.sh and shutdown-timer-genmon.sh
@@ -157,6 +177,8 @@ install -o "$TARGET_USER" -g "$TARGET_USER" -m 644 "$DIR"/lib/i18n/strings_*.py 
 install -d -o "$TARGET_USER" -g "$TARGET_USER" "$TARGET_HOME/.local/share/update-genmon-icons"
 install -o "$TARGET_USER" -g "$TARGET_USER" -m 644 \
 	"$DIR/lib/assets/ok-check.png" "$TARGET_HOME/.local/share/update-genmon-icons/ok-check.png"
+install -o "$TARGET_USER" -g "$TARGET_USER" -m 644 \
+	"$DIR/lib/assets/ok-check-feature.png" "$TARGET_HOME/.local/share/update-genmon-icons/ok-check-feature.png"
 # Not Pictures/Bilder: that's user-visible and locale-renamed (English
 # "Pictures" vs. German "Bilder"), so a hardcoded/stale reference to it can
 # silently break this app-UI icon (the whisker menu button itself did,
@@ -285,7 +307,9 @@ PANEL_XML_TMP="$(mktemp)"
 sed -e "s|__HOME__|$TARGET_HOME|g" -e "s|__ICONS_DIR__|$ICONS_DIR|g" \
 	"$LAYOUT/xfce4-panel.xml.template" > "$PANEL_XML_TMP"
 python3 "$DIR/lib/merge-xfce-panel-plugins.py" "$PANEL_XML_OLD" "$PANEL_XML_TMP" \
-	201 202 203 204 205 206 207 208 211 212 213 214 215 217 218 219 220 221
+	201 202 203 204 205 206 207 208 211 212 213 214 215 217 218 219 220 221 222
+# Icons the user removed from the panel (lib/panel-icon.sh) stay removed.
+python3 "$DIR/lib/drop-hidden-panel-plugins.py" "$PANEL_XML_TMP" "$TARGET_HOME/.config/cyberbeest/panel-hidden"
 install -m 644 "$PANEL_XML_TMP" "$PANEL_XML"
 rm -f "$PANEL_XML_TMP" "$PANEL_XML_OLD"
 

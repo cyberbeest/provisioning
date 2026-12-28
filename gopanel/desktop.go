@@ -28,7 +28,10 @@ type launcher struct {
 	dir     string
 	term    bool
 	img     *image.RGBA
+	actions []desktopAction // the file's "Actions=", offered in the launcher's right-click menu
 }
+
+type desktopAction struct{ id, name, exec string }
 
 var fieldCode = regexp.MustCompile(`%[fFuUdDnNickvm]`)
 
@@ -76,14 +79,30 @@ func parseDesktop(path string) (*launcher, string) {
 	l := &launcher{}
 	icon := ""
 	inEntry := false
+	var ids []string
+	groups := map[string]*desktopAction{}
+	var act *desktopAction // the [Desktop Action x] group being read
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
 		ln := strings.TrimSpace(sc.Text())
 		if strings.HasPrefix(ln, "[") {
 			inEntry = ln == "[Desktop Entry]"
+			act = nil
+			if id, ok := strings.CutPrefix(ln, "[Desktop Action "); ok {
+				act = &desktopAction{id: strings.TrimSuffix(id, "]")}
+				groups[act.id] = act
+			}
 			continue
 		}
 		k, v, ok := strings.Cut(ln, "=")
+		if ok && act != nil {
+			switch k {
+			case "Name":
+				act.name = v
+			case "Exec":
+				act.exec = v
+			}
+		}
 		if !inEntry || !ok {
 			continue
 		}
@@ -100,10 +119,17 @@ func parseDesktop(path string) (*launcher, string) {
 			l.dir = v
 		case "Terminal":
 			l.term = v == "true"
+		case "Actions":
+			ids = strings.Split(v, ";")
 		}
 	}
 	if l.exec == "" {
 		return nil, ""
+	}
+	for _, id := range ids {
+		if a := groups[id]; a != nil && a.name != "" && a.exec != "" {
+			l.actions = append(l.actions, *a)
+		}
 	}
 	return l, icon
 }

@@ -6,12 +6,14 @@ another dialog means writing one more page and registering it in PAGES.
 Tabs:
   power  Extended power options: the power-saving-while-locked settings (window
          minimizing + browser CPU throttling) used by lock-shutdown-watcher.sh,
-         the instant-cover curtain toggle (see lock-screen-curtain.sh), and the
+         the instant-cover curtain toggle (see lock-screen-curtain.py), and the
          pre-lock warning notification (see lock-warning-watcher.sh).
   panel  Which panel runs: the stock XFCE panel or the experimental Go panel.
          Only shown where the panel switcher (cyberbeest-panel-choice.sh) is
          installed, i.e. on the dev machine for now.
-  wallpaper  Single picture or an hourly-rotating nature/space photo pack
+  updates  Automatic feature updates (off/daily/weekly); the "Run feature updates"
+         dialog links here (--tab=updates).
+  wallpaper  Wallpaper rotation: single picture or an hourly-rotating nature/space photo pack
          (70-rotating-wallpapers.sh; applied by cyberbeest-wallpaper-theme).
 
 Launch with --tab=<name> to open on a given tab (the shutdown timer menu's
@@ -41,13 +43,14 @@ import gi
 
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
-from gi.repository import Gdk, GLib, Gtk
+from gi.repository import Gdk, GdkPixbuf, GLib, Gtk
 
 import i18n
 from i18n import t
 
 CONFIG_DIR = os.path.expanduser("~/.config/cyberbeest")
 CONFIG_PATH = os.path.join(CONFIG_DIR, "power-settings.conf")
+ICONS_DIR = os.path.expanduser("~/.local/share/cyberbeest/icons")
 
 # Must match this machine's live panel plugin id (~/.config/xfce4/panel/genmon-211.rc,
 # the merged security-status/shutdown-timer widget -- see panel-status-genmon.sh).
@@ -86,7 +89,8 @@ DEFAULTS = {
     "CURTAIN_ENABLED": "true",
     "WARN_BEFORE_LOCK_ENABLED": "true",
     "WARN_SECONDS_BEFORE_LOCK": "10",
-    "NO_MERCY_LOCK_ENABLED": "false",
+    "NO_MERCY_LOCK_ENABLED": "true",
+    "DEBUG_IDLE_RESET_NOTIFY": "false",
 }
 
 
@@ -192,6 +196,11 @@ class PowerPage(Gtk.Box):
         no_mercy_info.get_style_context().add_class("dim-label")
         box.pack_start(no_mercy_info, False, False, 0)
 
+        self.debug_idle_check = Gtk.CheckButton(label=t("lockpower.debug_idle_reset"))
+        self.debug_idle_check.set_active(settings["DEBUG_IDLE_RESET_NOTIFY"] == "true")
+        self.debug_idle_check.connect("toggled", self.on_debug_idle_toggled)
+        box.pack_start(self.debug_idle_check, False, False, 0)
+
     def on_minimize_changed(self, spin):
         write_setting("MINIMIZE_MINUTES", spin.get_value_as_int())
 
@@ -209,6 +218,9 @@ class PowerPage(Gtk.Box):
 
     def on_warn_seconds_changed(self, spin):
         write_setting("WARN_SECONDS_BEFORE_LOCK", spin.get_value_as_int())
+
+    def on_debug_idle_toggled(self, check):
+        write_setting("DEBUG_IDLE_RESET_NOTIFY", "true" if check.get_active() else "false")
 
     def on_no_mercy_toggled(self, check):
         write_setting("NO_MERCY_LOCK_ENABLED", "true" if check.get_active() else "false")
@@ -480,8 +492,10 @@ RC_INFO = {
             "FPS": _FPS,
             "ShowPercent": "Show percentage inside the tank",
             "CountMapped": "Count loaded mmap'd file pages as used (e.g. LLM weights)",
+            "SwapArrows": "Show an up/down arrow while memory is swapped in/out",
             "FriendlyNames": "Use plain-English names in the Top RAM tooltip list (e.g. \"window drawing\" for Xorg)",
-            "DiskWarningPercent": "Warn when disk usage reaches, %:",
+            "DiskWarningPercent": "Warn when disk usage reaches, % (main disk only):",
+            "DiskScope": "Disks listed in the tooltip:",
             "MarginColor": _MARGIN,
         },
     },
@@ -503,6 +517,9 @@ RC_INFO = {
     },
 }
 # longer explanations shown as tooltips
+# keys a plugin understands but whose rc file may not contain yet (shown with this value)
+RC_DEFAULTS = {"mem-liquid": {"SwapArrows": "true", "DiskScope": "all+removable"}}
+CHOICES = {"DiskScope": [("main", "Main disk only"), ("all", "All disks"), ("all+removable", "All disks and removable volumes")]}
 RC_TIPS = {
     "CountMapped": "On (default): counts resident/loaded mmap'd pages as used, even though clean, because evicting "
     "an actively-read mapping (like a model file mmap'd by llama.cpp) causes real refault stalls. Off: matches "
@@ -535,6 +552,11 @@ class RcPage(Gtk.Box):
         # some rc files (genmon) have no [section] line; give them one for parsing, leave it out on save
         self.headerless = not text.lstrip().startswith("[")
         self.cp.read_string(("[General]\n" + text) if self.headerless else text)
+        for key, value in RC_DEFAULTS.get(kind, {}).items():
+            if not any(self.cp.has_option(sec, key) for sec in self.cp.sections()):
+                if not self.cp.sections():
+                    self.cp.add_section("General")
+                self.cp.set(self.cp.sections()[0], key, value)
 
         head = Gtk.Label(xalign=0)
         head.set_markup("<b>%s</b>" % GLib.markup_escape_text(info.get("title", os.path.basename(path))))
@@ -559,6 +581,8 @@ class RcPage(Gtk.Box):
             tip = RC_TIPS.get(key)
             if key == "SineSweep" and value in ("true", "false"):
                 self.add_sweep(grid, row, section, key, label, value == "true", tip)
+            elif key in CHOICES:
+                self.add_choice(grid, row, section, key, label, value, CHOICES[key])
             elif value in ("true", "false") or (key in BOOL01 and value in ("0", "1")):
                 on, off = ("1", "0") if value in ("0", "1") else ("true", "false")
                 w = Gtk.CheckButton(label=label)
@@ -594,6 +618,18 @@ class RcPage(Gtk.Box):
         r1.connect("toggled", lambda b: self.save(section, key, "true" if b.get_active() else "false"))
         box.pack_start(r1, False, False, 0)
         box.pack_start(r2, False, False, 0)
+        grid.attach(box, 1, row, 1, 1)
+
+    def add_choice(self, grid, row, section, key, label, value, choices):
+        grid.attach(Gtk.Label(label=label, xalign=0, yalign=0), 0, row, 1, 1)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        first = None
+        for val, text in choices:
+            r = Gtk.RadioButton.new_with_label_from_widget(first, text)
+            first = first or r
+            r.set_active(val == value)
+            r.connect("toggled", lambda b, v=val: b.get_active() and self.save(section, key, v))
+            box.pack_start(r, False, False, 0)
         grid.attach(box, 1, row, 1, 1)
 
     def save(self, section, key, value):
@@ -701,7 +737,7 @@ class ConnectionsPage(Gtk.Box):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         self.set_border_width(16)
         self.settings_path = os.path.join(CONFIG_DIR, "connections", "settings.json")
-        self.settings = {"notify": True, "flags": False, "dnsnames": False, **read_json(self.settings_path, {})}
+        self.settings = {"notify": True, "notify_countries": True, "flags": False, "dnsnames": False, "debug": False, "interval": 10, **read_json(self.settings_path, {})}
 
         info = Gtk.Label(wrap=True, max_width_chars=60, xalign=0, label=t("connections.setting_info"))
         self.pack_start(info, False, False, 0)
@@ -713,6 +749,14 @@ class ConnectionsPage(Gtk.Box):
         note.get_style_context().add_class("dim-label")
         self.pack_start(note, False, False, 0)
 
+        countries = Gtk.CheckButton(label=t("connections.setting_countries"))
+        countries.set_active(bool(self.settings["notify_countries"]))
+        countries.connect("toggled", self.on_countries)
+        self.pack_start(countries, False, False, 0)
+        cnote = Gtk.Label(wrap=True, max_width_chars=60, xalign=0, label=t("connections.setting_countries_note"))
+        cnote.get_style_context().add_class("dim-label")
+        self.pack_start(cnote, False, False, 0)
+
         flags = Gtk.CheckButton(label=t("connections.setting_flags"))
         flags.set_active(bool(self.settings["flags"]))
         flags.connect("toggled", self.on_flags)
@@ -723,6 +767,18 @@ class ConnectionsPage(Gtk.Box):
         self.flags_status = Gtk.Label(wrap=True, xalign=0)
         self.pack_start(self.flags_status, False, False, 0)
 
+        row = Gtk.Box(spacing=8)
+        row.pack_start(Gtk.Label(label=t("connections.setting_interval")), False, False, 0)
+        self.interval = Gtk.SpinButton.new_with_range(2, 120, 1)
+        self.interval.set_value(self.current_interval())
+        self.interval.connect("value-changed", self.on_interval)
+        row.pack_start(self.interval, False, False, 0)
+        row.pack_start(Gtk.Label(label=t("connections.setting_interval_unit")), False, False, 0)
+        self.pack_start(row, False, False, 0)
+        inote = Gtk.Label(wrap=True, max_width_chars=60, xalign=0, label=t("connections.setting_interval_note"))
+        inote.get_style_context().add_class("dim-label")
+        self.pack_start(inote, False, False, 0)
+
         names = Gtk.CheckButton(label=t("connections.setting_names"))
         names.set_active(bool(self.settings["dnsnames"]))
         names.set_sensitive(os.path.exists("/etc/systemd/system/cyberbeest-dns-watch.service"))
@@ -732,8 +788,61 @@ class ConnectionsPage(Gtk.Box):
         nnote.get_style_context().add_class("dim-label")
         self.pack_start(nnote, False, False, 0)
 
+        debug = Gtk.CheckButton(label=t("connections.setting_debug"))
+        debug.set_active(bool(self.settings["debug"]))
+        debug.connect("toggled", self.on_debug)
+        self.pack_start(debug, False, False, 0)
+        dnote = Gtk.Label(wrap=True, max_width_chars=60, xalign=0, label=t("connections.setting_debug_note"))
+        dnote.get_style_context().add_class("dim-label")
+        self.pack_start(dnote, False, False, 0)
+
     def on_notify(self, check):
         self.settings["notify"] = check.get_active()
+        write_json(self.settings_path, self.settings)
+
+    @staticmethod
+    def genmon_rc():
+        """The panel plugin's settings file for the network icon, or None."""
+        import glob
+        for f in sorted(glob.glob(os.path.expanduser("~/.config/xfce4/panel/genmon-*.rc"))):
+            try:
+                if "connections-genmon.sh" in open(f, encoding="utf-8").read():
+                    return f
+            except OSError:
+                pass
+        return None
+
+    def current_interval(self):
+        rc = self.genmon_rc()
+        try:
+            for line in open(rc, encoding="utf-8"):
+                if line.startswith("UpdatePeriod="):
+                    return max(2, min(120, int(line.split("=", 1)[1]) // 1000))
+        except (OSError, ValueError, TypeError):
+            pass
+        return int(self.settings["interval"])
+
+    def on_interval(self, spin):
+        """Writes the plugin's UpdatePeriod; gopanel picks the change up on its own."""
+        secs = int(spin.get_value())
+        self.settings["interval"] = secs
+        write_json(self.settings_path, self.settings)
+        rc = self.genmon_rc()
+        if not rc:
+            return
+        lines = open(rc, encoding="utf-8").read().splitlines()
+        lines = [f"UpdatePeriod={secs * 1000}" if l.startswith("UpdatePeriod=") else l for l in lines]
+        tmp = rc + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+        os.replace(tmp, rc)
+
+    def on_debug(self, check):
+        self.settings["debug"] = check.get_active()
+        write_json(self.settings_path, self.settings)
+
+    def on_countries(self, check):
+        self.settings["notify_countries"] = check.get_active()
         write_json(self.settings_path, self.settings)
 
     def on_names(self, check):
@@ -914,8 +1023,10 @@ def wallpaper_choice_now():
 
 
 class WallpaperPage(Gtk.Box):
-    """Standard picture, the user's own picture, or an hourly-rotating photo pack
-    (cyberbeest-wallpaper-fade)."""
+    """Two modes as radio buttons: an hourly-rotating photo pack
+    (cyberbeest-wallpaper-fade), or the user's own image (picked in the desktop
+    background settings). A machine still showing the old single standard
+    picture counts as the second mode."""
 
     def __init__(self):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=12)
@@ -923,45 +1034,120 @@ class WallpaperPage(Gtk.Box):
         self.pack_start(Gtk.Label(wrap=True, max_width_chars=60, xalign=0,
                                   label=t("wallpaper.info")), False, False, 0)
         current = wallpaper_choice_now()
-        has_saved = os.path.exists(WALLPAPER_SAVED) and os.path.getsize(WALLPAPER_SAVED) > 0
+        self.has_saved = os.path.exists(WALLPAPER_SAVED) and os.path.getsize(WALLPAPER_SAVED) > 0
+        self.loading = True
+
         self.combo = Gtk.ComboBoxText()
-        self.combo.append("standard", t("wallpaper.standard"))
-        # Only meaningful when a picture of the user's is shown or was saved.
-        if current == "previous" or has_saved:
-            self.combo.append("previous", t("wallpaper.previous"))
         for pk in WALLPAPER_PACKS:
             if os.path.isdir(os.path.join(WALLPAPER_PACK, pk)):
                 self.combo.append(pk, t("wallpaper." + pk))
-        self.combo.set_active_id(current)
-        self.combo.connect("changed", self.on_changed)
-        self.combo.set_halign(Gtk.Align.START)
-        self.pack_start(self.combo, False, False, 0)
-        settings = Gtk.LinkButton.new_with_label("", t("wallpaper.desktop_settings"))
-        settings.connect("activate-link", self.on_desktop_settings)
-        settings.set_halign(Gtk.Align.START)
-        self.pack_start(settings, False, False, 0)
-        credits = Gtk.LinkButton.new_with_label("file://" + WALLPAPER_PACK + "/CREDITS.md",
-                                                t("wallpaper.credits"))
-        credits.set_halign(Gtk.Align.START)
-        self.pack_start(credits, False, False, 0)
+        self.combo.set_active_id(current if current in WALLPAPER_PACKS else WALLPAPER_PACKS[0])
+        self.combo.connect("changed", self.on_pack_changed)
 
-    def on_changed(self, combo):
-        choice = combo.get_active_id()
-        if choice:
-            subprocess.Popen([WALLPAPER_HELPER, choice])
+        self.rb_rotate = Gtk.RadioButton.new_with_label_from_widget(None, t("wallpaper.mode_rotate"))
+        self.rb_own = Gtk.RadioButton.new_with_label_from_widget(self.rb_rotate, t("wallpaper.mode_own"))
+        settings = self.own_button = Gtk.Button(label=t("wallpaper.own_settings"))
+        settings.connect("clicked", self.on_desktop_settings)
 
-    def on_desktop_settings(self, button):
+        for radio, extra in ((self.rb_rotate, self.combo), (self.rb_own, settings)):
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+            row.pack_start(radio, False, False, 0)
+            if extra is not None:
+                row.pack_start(extra, False, False, 0)
+            self.pack_start(row, False, False, 0)
+
+        (self.rb_rotate if current in WALLPAPER_PACKS else self.rb_own).set_active(True)
+        self.update_sensitivity()
+        for radio in (self.rb_rotate, self.rb_own):
+            radio.connect("toggled", self.on_mode_toggled)
+        self.loading = False
+
+    def update_sensitivity(self):
+        self.combo.set_sensitive(self.rb_rotate.get_active())
+        self.own_button.set_sensitive(self.rb_own.get_active())
+
+    def apply(self, choice):
+        subprocess.Popen([WALLPAPER_HELPER, choice])
+
+    def on_mode_toggled(self, radio):
+        self.update_sensitivity()
+        if self.loading or not radio.get_active():
+            return
+        if radio is self.rb_rotate:
+            self.apply(self.combo.get_active_id() or WALLPAPER_PACKS[0])
+        elif self.has_saved:
+            self.apply("previous")
+        else:
+            # Nothing of the user's to go back to yet: let them pick a picture.
+            self.on_desktop_settings(None)
+
+    def on_pack_changed(self, combo):
+        if not self.loading and self.rb_rotate.get_active() and combo.get_active_id():
+            self.apply(combo.get_active_id())
+
+    def on_desktop_settings(self, _button):
         subprocess.Popen(["xfdesktop-settings"])
-        return True
+
+
+FEATURE_CONF = os.path.join(CONFIG_DIR, "feature-updates.conf")
+FEATURE_HELPER = "/usr/local/lib/cyberbeest/cyberbeest-feature-update-auto.sh"
+FEATURE_MODES = ("off", "instant", "daily", "weekly")
+
+
+def read_feature_mode():
+    try:
+        with open(FEATURE_CONF, encoding="utf-8") as f:
+            for line in f:
+                key, _, value = line.strip().partition("=")
+                if key == "AUTO_FEATURE_UPDATES" and value in FEATURE_MODES:
+                    return value
+    except OSError:
+        pass
+    return "off"
+
+
+class FeatureUpdatesPage(Gtk.Box):
+    """Automatic feature updates: off (default), instant, daily or weekly. A plain user-space flag:
+    the root timer script (cyberbeest-feature-update-auto.sh) reads it and installs only
+    what is already pending, so changing it needs no password."""
+
+    def __init__(self):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        self.set_border_width(16)
+        self.pack_start(Gtk.Label(wrap=True, max_width_chars=60, xalign=0,
+                                  label=t("feature_updates.info")), False, False, 0)
+        mode = read_feature_mode()
+        group = None
+        for name in FEATURE_MODES:
+            radio = Gtk.RadioButton.new_with_label_from_widget(group, t("feature_updates.mode_" + name))
+            group = group or radio
+            radio.set_active(name == mode)
+            radio.connect("toggled", self.on_toggled, name)
+            self.pack_start(radio, False, False, 0)
+        self.status = Gtk.Label(wrap=True, max_width_chars=60, xalign=0)
+        self.status.set_opacity(0.7)
+        self.pack_start(self.status, False, False, 0)
+
+    def on_toggled(self, radio, name):
+        if not radio.get_active():
+            return
+        try:
+            os.makedirs(CONFIG_DIR, exist_ok=True)
+            with open(FEATURE_CONF, "w", encoding="utf-8") as f:
+                f.write(f"AUTO_FEATURE_UPDATES={name}\n")
+            self.status.set_text(t("feature_updates.saved"))
+        except OSError:
+            self.status.set_text(t("feature_updates.failed"))
 
 
 PAGES = [
-    ("power", "settings.tab_power", lambda: PowerPage()),
-    ("panel", "settings.tab_panel", lambda: PanelPage(panel_choice_script()) if panel_choice_script() else None),
     ("wallpaper", "settings.tab_wallpaper", lambda: WallpaperPage() if os.access(WALLPAPER_HELPER, os.X_OK) and os.path.isdir(WALLPAPER_PACK) else None),
     ("weather", "settings.tab_weather", lambda: WeatherPage()),
-    ("connections", "connections.setting_tab", lambda: ConnectionsPage() if os.path.exists(os.path.expanduser("~/.local/bin/connections-genmon.sh")) else None),
     ("butler", "settings.tab_butler", lambda: ButlerPage() if butler_catalog_dir() else None),
+    ("connections", "connections.setting_tab", lambda: ConnectionsPage() if os.path.exists(os.path.expanduser("~/.local/bin/connections-genmon.sh")) else None),
+    ("panel", "settings.tab_panel", lambda: PanelPage(panel_choice_script()) if panel_choice_script() else None),
+    ("power", "settings.tab_power", lambda: PowerPage()),
+    ("updates", "settings.tab_updates", lambda: FeatureUpdatesPage() if os.access(FEATURE_HELPER, os.X_OK) else None),
 ]
 
 
@@ -978,7 +1164,13 @@ class SettingsWindow(Gtk.Window):
         stack.set_transition_type(Gtk.StackTransitionType.NONE)
         sidebar = Gtk.StackSidebar()
         sidebar.set_stack(stack)
-        paned.pack_start(sidebar, False, False, 0)
+        side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        side.set_size_request(230, -1)
+        logo = self.load_logo()
+        if logo is not None:
+            side.pack_start(logo, False, False, 0)
+        side.pack_start(sidebar, True, True, 0)
+        paned.pack_start(side, False, False, 0)
         paned.pack_start(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL), False, False, 0)
         paned.pack_start(stack, True, True, 0)
 
@@ -987,6 +1179,29 @@ class SettingsWindow(Gtk.Window):
             if page is not None:
                 stack.add_titled(page, name, t(title_key))
         self.tab = tab
+
+    def load_logo(self):
+        """Window icon (title bar) plus a decorative logo for above the tab list."""
+        path = os.path.join(ICONS_DIR, "Cyberbeest-black.png")
+        try:
+            self.set_icon_from_file(path)
+            pb = GdkPixbuf.Pixbuf.new_from_file_at_size(path, 96, 96)
+        except GLib.Error:
+            return None
+        img = Gtk.Image.new_from_pixbuf(pb)
+        sub = Gtk.Label(label=t("settings.subtitle"))
+        sub.set_line_wrap(True)
+        sub.set_justify(Gtk.Justification.CENTER)
+        sub.set_max_width_chars(30)
+        sub.set_opacity(0.65)
+        sub.set_margin_start(10)
+        sub.set_margin_end(10)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.set_margin_top(14)
+        box.set_margin_bottom(12)
+        box.pack_start(img, False, False, 0)
+        box.pack_start(sub, False, False, 0)
+        return box
 
     def select_tab(self):
         # Only works once the pages are shown, so call after show_all().

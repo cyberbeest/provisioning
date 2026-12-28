@@ -93,6 +93,7 @@ type mixerSlider struct {
 	setPct func(int) // pactl set-*-volume
 	toggle func()    // pactl set-*-mute toggle
 	top    int       // y of the title row, set by the layout
+	dev    string    // tooltip: the device this slider controls
 }
 
 func readPactlVolume(kind, dev string) (int, bool) {
@@ -103,6 +104,31 @@ func readPactlVolume(kind, dev string) (int, bool) {
 	return vol, muted
 }
 
+// hasMicrophone reports whether PulseAudio's default source (as printed by
+// `pactl get-default-source`) is a real input. With no microphone left, the
+// default falls back to the monitor of an output, which is not one: the popup
+// would show a "Microphone" slider that records nothing.
+func hasMicrophone(defaultSource string) bool {
+	name := strings.TrimSpace(defaultSource)
+	return name != "" && !strings.HasSuffix(name, ".monitor")
+}
+
+// pactlDescription returns the human-readable name of a sink or source ("Built-in Audio
+// Analog Stereo"), falling back to its technical name.
+func pactlDescription(kind, name string) string {
+	name = strings.TrimSpace(name)
+	cur := ""
+	for _, l := range strings.Split(pactl("list", kind+"s"), "\n") {
+		l = strings.TrimSpace(l)
+		if v, ok := strings.CutPrefix(l, "Name: "); ok {
+			cur = v
+		} else if v, ok := strings.CutPrefix(l, "Description: "); ok && cur == name {
+			return v
+		}
+	}
+	return name
+}
+
 func openVolumePopup(anchorX int) {
 	const w, pad, secH = 240, 16, 96
 	const maxPct = 150 // like pavucontrol: up to 150% amplification
@@ -111,22 +137,31 @@ func openVolumePopup(anchorX int) {
 		toggle: func() { exec.Command("pactl", "set-sink-mute", "@DEFAULT_SINK@", "toggle").Run() }}
 	out.pct, out.muted = readPactlVolume("sink", "@DEFAULT_SINK@") // not the cached value: it can lag a moment
 	volPct.Store(int32(out.pct))
+	out.dev = tr("Output") + ": " + pactlDescription("sink", pactl("get-default-sink"))
 	secs := []*mixerSlider{out}
-	if pactl("get-default-source") != "" {
+	if hasMicrophone(pactl("get-default-source")) {
 		mic := &mixerSlider{title: tr("Microphone"), last: -1,
 			setPct: func(v int) {
 				exec.Command("pactl", "set-source-volume", "@DEFAULT_SOURCE@", fmt.Sprintf("%d%%", v)).Run()
 			},
 			toggle: func() { exec.Command("pactl", "set-source-mute", "@DEFAULT_SOURCE@", "toggle").Run() }}
 		mic.pct, mic.muted = readPactlVolume("source", "@DEFAULT_SOURCE@")
+		mic.dev = tr("Input") + ": " + pactlDescription("source", pactl("get-default-source"))
 		secs = append(secs, mic)
 	}
+	micShown := len(secs) > 1
 	for i, sl := range secs {
 		sl.top = 10 + i*secH
 	}
 	h := 10 + len(secs)*secH + 26
 	mixerY := h - 30
 	p := &popup{w: w, h: h}
+	// A microphone appearing or going away while the popup is open: build it again.
+	p.refresh = func() {
+		if hasMicrophone(pactl("get-default-source")) != micShown {
+			openVolumePopup(anchorX)
+		}
+	}
 	trackY := func(sl *mixerSlider) int { return sl.top + 38 }
 	muteY := func(sl *mixerSlider) int { return sl.top + 62 }
 	set := func(sl *mixerSlider, x int) {
@@ -158,6 +193,14 @@ func openVolumePopup(anchorX int) {
 		}
 		fillRect(img, image.Rect(pad, mixerY-6, w-pad, mixerY-5), menuBorder)
 		textAt(img, pad, mixerY, tr("Audio Mixer…"), menuInk, false, labelPx, 0)
+	}
+	p.tipAt = func(x, y int) string {
+		for _, sl := range secs {
+			if y >= sl.top-4 && y < sl.top+secH-10 {
+				return sl.dev
+			}
+		}
+		return ""
 	}
 	var drag *mixerSlider
 	p.press = func(x, y, btn int) {

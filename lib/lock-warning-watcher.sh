@@ -6,7 +6,7 @@
 # doesn't touch the lock timer itself, which xfce4-screensaver owns via its
 # own xfconf channel (see 16-power-lock-config.sh) -- except when "no mercy"
 # mode (NO_MERCY_LOCK_ENABLED) is on, in which case this script also forces
-# the lock through via `xfce4-screensaver-command --lock` once the idle
+# the lock through via cyberbeest-lock once the idle
 # delay is reached and xfce4-screensaver is being inhibited, since an
 # inhibit (video playback, a presentation, or a stuck/orphaned one) would
 # otherwise silently defeat xfce4-screensaver's own idle timer.
@@ -20,8 +20,11 @@
 
 DEFAULT_WARN_ENABLED=true
 DEFAULT_WARN_SECONDS=10
-DEFAULT_NO_MERCY_ENABLED=false
+DEFAULT_NO_MERCY_ENABLED=true
 POLL_INTERVAL=1
+# Must exceed xfce4-screensaver's own up-to-1s-early idle check plus the time
+# the curtain needs to paint, or its own timer would win the race.
+IDLE_LOCK_LEAD_SECONDS=3
 POWER_SETTINGS="$HOME/.config/cyberbeest/power-settings.conf"
 export DISPLAY=:0
 export XAUTHORITY="$HOME/.Xauthority"
@@ -44,6 +47,23 @@ is_locked() {
     dbus-send --session --dest=org.xfce.ScreenSaver --type=method_call \
         --print-reply /org/xfce/ScreenSaver org.xfce.ScreenSaver.GetActive \
         2>/dev/null | grep -q "boolean true"
+}
+
+# Every lock goes through cyberbeest-lock (paints the lock-screen curtain
+# first, then locks); fall back to the plain screensaver command if it isn't
+# installed. A failed lock is retried at most every LOCK_RETRY_SECONDS.
+LOCK_RETRY_SECONDS=30
+next_lock_attempt=0
+lock_now() {
+    local now
+    now=$(date +%s)
+    [ "$now" -ge "$next_lock_attempt" ] || return
+    next_lock_attempt=$(( now + LOCK_RETRY_SECONDS ))
+    if [ -x "$SELF_DIR/cyberbeest-lock" ]; then
+        "$SELF_DIR/cyberbeest-lock" >/dev/null 2>&1
+    else
+        xfce4-screensaver-command --lock >/dev/null 2>&1
+    fi
 }
 
 is_inhibited() {
@@ -84,9 +104,50 @@ idle_delay_seconds() {
 
 warned_remaining=0
 
+# Debug aid (DEBUG_IDLE_RESET_NOTIFY, toggled in the extended settings dialog):
+# a notification whenever the X idle clock resets, at most every 10 s,
+# to find out what keeps the screen from auto-locking. Rate-limited so a
+# flapping source can't flood the screen.
+IDLE_RESET_NOTIFY_INTERVAL=10
+prev_idle_ms=0
+prev_mouse=""
+next_idle_reset_notify=0
+
+fmt_idle() {
+    local s=$(( $1 / 1000 ))
+    if [ "$s" -ge 60 ]; then echo "$(( s / 60 ))m$(( s % 60 ))s"; else echo "${s}s"; fi
+}
+
+check_idle_reset() {
+    # check_idle_reset IDLE_MS
+    local idle_ms=$1 mouse="" now body title
+    if [ "$(read_setting DEBUG_IDLE_RESET_NOTIFY false)" != "true" ]; then
+        prev_idle_ms=$idle_ms
+        return
+    fi
+    command -v xdotool >/dev/null 2>&1 && mouse=$(xdotool getmouselocation 2>/dev/null | cut -d' ' -f1,2)
+    if [ "$idle_ms" -lt "$prev_idle_ms" ]; then
+        now=$(date +%s)
+        if [ "$now" -ge "$next_idle_reset_notify" ]; then
+            next_idle_reset_notify=$(( now + IDLE_RESET_NOTIFY_INTERVAL ))
+            title=$(t idlereset.title)
+            title=${title//IDLE/$(fmt_idle "$prev_idle_ms")}
+            body=""
+            if [ -n "$mouse" ]; then
+                if [ "$mouse" != "$prev_mouse" ]; then body=$(t idlereset.mouse_moved); else body=$(t idlereset.mouse_still); fi
+            fi
+            logger -t lock-warning-watcher "Idle reset: ${prev_idle_ms}ms -> ${idle_ms}ms, mouse ${prev_mouse} -> ${mouse}"
+            notify-send -t 15000 "$title" "$body"
+        fi
+    fi
+    prev_idle_ms=$idle_ms
+    prev_mouse=$mouse
+}
+
 while true; do
     if is_locked; then
         warned_remaining=0
+        prev_idle_ms=0
         close_notification
         sleep 2
         continue
@@ -103,17 +164,29 @@ while true; do
         sleep "$POLL_INTERVAL"
         continue
     fi
+    check_idle_reset "$idle_ms"
     remaining=$(( delay_seconds - idle_ms / 1000 ))
 
     # No-mercy: force the lock through even though an app is inhibiting
     # xfce4-screensaver's own idle timer (video playback, a presentation,
     # or a stuck/orphaned inhibit -- see the 2026-09-14 postmortem where an
-    # orphaned inhibit silently defeated auto-lock for hours). Opt-in via
+    # orphaned inhibit silently defeated auto-lock for hours). On by default; switch off via
     # cyberbeest-extended-power-options.py's "Extended Power Options" window;
     # deliberately no extra warning beyond the notification below.
     no_mercy=$(read_setting NO_MERCY_LOCK_ENABLED "$DEFAULT_NO_MERCY_ENABLED")
     if [ "$no_mercy" = "true" ] && [ "$remaining" -le 0 ] && is_inhibited; then
-        xfce4-screensaver-command --lock >/dev/null 2>&1
+        lock_now
+    fi
+
+    # Idle lock, curtain first: xfce4-screensaver's own idle timer locks
+    # without any hook before it, so the lock is triggered here a few
+    # seconds ahead of it (it lands up to a second before the delay itself).
+    # Its timer stays as the backstop in case this watcher is not running.
+    # Skipped while the screensaver is inhibited (video, presentation); the
+    # no-mercy setting above covers forcing the lock in that case.
+    if [ "$remaining" -le "$IDLE_LOCK_LEAD_SECONDS" ] && ! is_inhibited; then
+        logger -t lock-warning-watcher "Idle lock: idle ${idle_ms}ms, delay ${delay_seconds}s"
+        lock_now
     fi
 
     warn_enabled=$(read_setting WARN_BEFORE_LOCK_ENABLED "$DEFAULT_WARN_ENABLED")
@@ -124,8 +197,14 @@ while true; do
         # with a whole-second g_timeout_add_seconds timer (gs-listener-x11.c),
         # so the lock lands up to a second early -- unshifted, the screen
         # went black while the countdown still said 2.
-        shown=$(( remaining - 1 ))
-        if [ "$shown" -gt 0 ] && [ "$remaining" -le "$warn_seconds" ]; then
+        #
+        # Our own idle lock fires IDLE_LOCK_LEAD_SECONDS ahead of the
+        # screensaver's, so the countdown is shifted by the lead as well
+        # (the one second above is already part of it, plus one more): it ends when the
+        # curtain goes up, not a couple of seconds after.
+        countdown=$(( remaining - IDLE_LOCK_LEAD_SECONDS ))
+        shown=$(( countdown - 1 ))
+        if [ "$shown" -gt 0 ] && [ "$countdown" -le "$warn_seconds" ]; then
             # Re-sent every second (replacing the previous one in place
             # via -r) so the title counts down the remaining seconds.
             if [ "$shown" -ne "$warned_remaining" ]; then
@@ -139,9 +218,11 @@ while true; do
                     -t $(( (shown + 1) * 1000 )) \
                     "$title" \
                     "$(t lockwarning.body)")
+                [ "$warned_remaining" -eq 0 ] && logger -t lock-warning-watcher "Countdown started: idle ${idle_ms}ms, delay ${delay_seconds}s, remaining ${remaining}s"
                 warned_remaining=$shown
             fi
-        elif [ "$remaining" -gt "$warn_seconds" ]; then
+        elif [ "$countdown" -gt "$warn_seconds" ]; then
+            [ "$warned_remaining" -ne 0 ] && logger -t lock-warning-watcher "Countdown cancelled by activity: idle ${idle_ms}ms, remaining ${remaining}s"
             warned_remaining=0
             close_notification
         fi

@@ -7,6 +7,15 @@
 # deletes everything again (lib/claude-code/cyberbeest-claude-remove.sh).
 # The entries point at this checkout's lib/claude-code/, so Cyberbeest Update
 # keeps the scripts current.
+# Where Claude Code was already installed, this also refreshes the spoken
+# replies (mod, speech scripts, all voices); the installer alone runs only on a
+# click, so those copies would otherwise stay as old as that click.
+# run-gui.py re-runs this step when a file named here changes:
+# lib/claude-code/spoken-replies.sh lib/claude-code/speak.py
+# lib/claude-code/synth.py lib/claude-code/synth_sano.py
+# lib/claude-code/gen_sounds.py lib/claude-code/mod/marketplace.json
+# lib/claude-code/mod/speak-replies/hooks/register.ts
+# lib/claude-code/mod/speak-replies/hooks/hooks.json
 # Idempotent: safe to re-run.
 set -euo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -47,5 +56,8 @@ else
 		cyberbeest-claude-install.sh dialog-warning
 	write_entry cyberbeest-claude-remove.desktop "Remove Claude Code" \
 		"Deletes Claude Code and everything that came with it" cyberbeest-claude-remove.sh edit-delete
+fi
+if [ -e "$TARGET_HOME/.local/share/claude-tts/speak.py" ]; then
+	runuser -u "$TARGET_USER" -- env HOME="$TARGET_HOME" bash "$DIR/lib/claude-code/spoken-replies.sh"
 fi
 echo "=== done ==="

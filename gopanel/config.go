@@ -177,6 +177,14 @@ func newLauncherItem(path string) *item {
 	it.img = loadIcon(icon)
 	it.hl = true
 	it.tip, it.title = l.name, l.name
+	for i, a := range l.actions {
+		it.actions = append(it.actions, &menuItem{id: int32(100 + i), label: strings.ReplaceAll(a.name, "_", "__")})
+	}
+	it.runAct = func(i int) {
+		c := *l
+		c.exec = l.actions[i].exec
+		run(c.command())
+	}
 	if l.comment != "" && l.comment != l.name {
 		it.tip += "\n" + l.comment
 	}
@@ -185,7 +193,7 @@ func newLauncherItem(path string) *item {
 			run(l.command())
 			noticeStart(l.name)
 			if theWhisker != nil {
-				theWhisker.noteLauncherStart(path, l.exec)
+				theWhisker.noteLauncherStart(path, l.exec, l.name)
 			}
 		}
 	}
@@ -225,6 +233,7 @@ func genmonTitle(command string) string {
 	base := filepath.Base(strings.Fields(command + " x")[0])
 	base = strings.TrimSuffix(base, filepath.Ext(base))
 	base = strings.NewReplacer("-", " ", "_", " ").Replace(base)
+	base = strings.TrimSuffix(base, " genmon")
 	if base == "" {
 		return "Generic Monitor"
 	}
