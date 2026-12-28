@@ -8,8 +8,10 @@
 # the icon's menu has "Stop Fast Track". The watcher (lib/cyberbeest-fasttrack.sh) checks the
 # v-server's doorbell file once a minute and, when main has a commit this
 # checkout lacks, shows the Cyberbeest Update confirm dialog. After "Yes" the
-# changed scripts run automatically (run-gui.py --run-changed); the sudo
-# password prompt still appears as usual. The doorbell is described in
+# changed scripts run automatically (run-gui.py --run-changed). The sudo
+# password is asked once per login: it starts lib/fasttrack-root-helper.py,
+# which runs later Fast Track scripts as root until logout or Stop Fast Track.
+# Anything running as that user can use the helper meanwhile. The doorbell is described in
 # cyberbeest-vserver/README.md ("fasttrack/").
 #
 # Needs the normal Cyberbeest Update (52-cyberbeest-update.sh) installed.
