@@ -112,6 +112,7 @@ import json
 import os
 import pwd
 import re
+import socket
 import subprocess
 import sys
 import tempfile
@@ -128,6 +129,12 @@ from gi.repository import Gdk, GLib, Gtk, Pango
 DIR = os.path.dirname(os.path.realpath(__file__))
 ASKPASS = os.path.join(DIR, "lib", "cyberbeest-askpass.py")
 CACHED_ASKPASS = os.path.join(DIR, "lib", "cached-askpass.sh")
+FASTTRACK_HELPER = os.path.join(DIR, "experimental", "lib", "fasttrack-root-helper.py")
+FASTTRACK_ENABLED = os.path.expanduser("~/.local/state/cyberbeest-fasttrack/enabled")
+FASTTRACK_SOCKET = os.path.join(
+    (os.getuid() and os.environ.get("CYBERBEEST_FASTTRACK_TEST_DIR")) or "/run/cyberbeest-fasttrack",
+    f"{os.getuid()}.sock",
+)
 
 # lib/i18n.py only resolves `from i18n import t` if lib/ is on sys.path --
 # unlike the installed Python GUI scripts (see lib/i18n.py's own docstring),
@@ -1147,6 +1154,10 @@ class RunGuiWindow(Gtk.Window):
         self.current_script_start = None
         self.rows = {}
         self.sudo_password = None
+        # Set by Fast Track's launch: scripts then run through its root helper,
+        # which asks for the password only once per login.
+        self.fast_track = "--run-changed" in sys.argv[1:] and os.path.exists(FASTTRACK_ENABLED)
+        self.helper_busy = False
         self.logs = {"": ""}
         self.displayed_script = ""
         self.currently_running_script = None
@@ -1964,7 +1975,50 @@ class RunGuiWindow(Gtk.Window):
             env["SUDO_ASKPASS"] = ASKPASS
         return env
 
+    @staticmethod
+    def _connect_fasttrack_helper():
+        conn = socket.socket(socket.AF_UNIX)
+        try:
+            conn.connect(FASTTRACK_SOCKET)
+        except OSError:
+            conn.close()
+            return None
+        return conn
+
+    def _fasttrack_helper(self):
+        """A connection to the root helper, starting it (one password prompt)
+        if it isn't running. None means: use plain sudo instead."""
+        conn = self._connect_fasttrack_helper()
+        session = os.environ.get("XDG_SESSION_ID")
+        if conn is None and session:
+            subprocess.run(
+                ["sudo", "-A", "-p", "", "python3", FASTTRACK_HELPER, session],
+                env=self._sudo_env(), stdin=subprocess.DEVNULL, start_new_session=True,
+            )
+            conn = self._connect_fasttrack_helper()
+        return conn
+
+    def _run_via_helper(self, script, conn):
+        output = []
+        status = 1  # stays if the helper hangs up without reporting one
+        self.helper_busy = True
+        with conn:
+            conn.sendall((json.dumps({"script": script}) + "\n").encode())
+            for message in map(json.loads, conn.makefile("r")):
+                if "exit" in message:
+                    status = message["exit"]
+                else:
+                    output.append(message["line"])
+                    GLib.idle_add(self.append_log, script, message["line"])
+        self.helper_busy = False
+        self.last_piped_output = "".join(output)
+        return status
+
     def _run_piped(self, script):
+        if self.fast_track:
+            conn = self._fasttrack_helper()
+            if conn is not None:
+                return self._run_via_helper(script, conn)
         proc = subprocess.Popen(
             ["sudo", "-A", "-p", "", "bash", script],
             cwd=DIR,
@@ -2290,6 +2344,16 @@ class RunGuiWindow(Gtk.Window):
         return found
 
     def on_abort_download(self, _button):
+        if self.helper_busy:
+            conn = self._connect_fasttrack_helper()
+            if conn is not None:
+                with conn:
+                    conn.sendall(b'{"abort_download": true}\n')
+                    killed = json.loads(conn.makefile("r").readline() or "{}").get("killed")
+                self.status_label.set_text(t(
+                    "run_gui.status_abort_download_killed" if killed
+                    else "run_gui.status_abort_download_none"))
+            return
         if self.proc is None or self.proc.poll() is not None:
             return
         targets = [
