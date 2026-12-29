@@ -302,6 +302,15 @@ class PackagesPage(Gtk.Box):
             if not row.installed:
                 row.check.set_active(True)  # normal toggle path, updates the queue too
 
+    def install_now(self, app_id):
+        """Butler's "Install X" command: queue the app and ask right away."""
+        row = self.rows.get(app_id)
+        if not row or row.installed:
+            return False
+        row.check.set_active(True)
+        self.on_go_clicked(None)
+        return False
+
     def _build_apps_pane(self):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
 
@@ -611,17 +620,22 @@ class PackagesWindow(Gtk.Window):
         self.set_default_size(760, 380)
         self.set_position(Gtk.WindowPosition.CENTER)
         self.connect("destroy", Gtk.main_quit)
-        self.add(PackagesPage(self, preselect_id=preselect_id))
+        self.page = PackagesPage(self, preselect_id=preselect_id)
+        self.add(self.page)
 
 
 def main():
     _load_terminal_css()
-    preselect_id = None
+    preselect_id = install_id = None
     for arg in sys.argv[1:]:
         if arg.startswith("--select="):
             preselect_id = arg.split("=", 1)[1]
+        elif arg.startswith("--install="):
+            install_id = arg.split("=", 1)[1]
     win = PackagesWindow(preselect_id=preselect_id)
     win.show_all()
+    if install_id:
+        GLib.idle_add(win.page.install_now, install_id)
     Gtk.main()
 
 

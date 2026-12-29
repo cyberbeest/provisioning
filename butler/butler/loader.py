@@ -5,7 +5,7 @@ User overlay: ~/.config/cyberbeest/butler/learned.json  {"<id>": {"en": [...], "
               ~/.config/cyberbeest/butler/disabled.json ["<id>", ...]
 Overlay never edits shipped files, so updates cannot clobber it.
 """
-import json, hashlib, os, re
+import ast, json, hashlib, os, re, subprocess
 from pathlib import Path
 
 LANGS = ("en", "de")
@@ -142,6 +142,52 @@ def load_apps(path=APPS_FILE):
                             "examples": {l: texts for l in LANGS}, "_learned": {l: [] for l in LANGS}})
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         pass
+    return out
+
+
+PACKAGE_MANAGER = Path(os.environ.get("BUTLER_PACKAGE_MANAGER") or Path.home() / ".local/bin/cyberbeest-package-manager")
+
+
+SHORT_NAMES = {"mullvad": "Mullvad", "chrome": "Chrome"}   # what people call them
+
+
+def package_apps(path=PACKAGE_MANAGER):
+    """The Cyberbeest Package Manager's APPS list, read from its source without running it."""
+    try:
+        for node in ast.parse(Path(path).read_text(encoding="utf-8")).body:
+            if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "APPS" for t in node.targets):
+                return [{k: a[k] for k in ("id", "name", "check_pkg")} for a in ast.literal_eval(node.value)]
+    except (OSError, SyntaxError, ValueError, KeyError, TypeError):
+        pass
+    return []
+
+
+def installed_packages(pkgs):
+    if not pkgs:
+        return frozenset()
+    r = subprocess.run(["dpkg-query", "-W", "-f", "${Package}\t${Status}\n", *pkgs], capture_output=True, text=True)
+    return frozenset(l.split("\t")[0] for l in r.stdout.splitlines() if l.endswith("install ok installed"))
+
+
+def load_installables(path=PACKAGE_MANAGER):
+    """One "Install X" command for each package manager app that is not installed. It only opens the package
+    manager, which asks for confirmation (and the password) before anything is installed."""
+    apps = package_apps(path)
+    have = installed_packages([a["check_pkg"] for a in apps])
+    out = []
+    for a in apps:
+        if a["check_pkg"] in have:
+            continue
+        n = a["name"]
+        names = [n] + ([SHORT_NAMES[a["id"]]] if a["id"] in SHORT_NAMES else [])
+        title = {"en": f"Install {n}", "de": f"{n} installieren"}
+        out.append({"id": "install_" + re.sub(r"[^a-z0-9_]", "_", a["id"]),
+                    "category": {"en": "Install software", "de": "Programme installieren"},
+                    "title": title, "sentence": title, "reply": {"en": f"Opening the installer for {n}.", "de": f"Öffne die Installation von {n}."},
+                    "examples": {"en": [s for x in names for s in (f"install {x}", f"download {x}", f"get {x}", f"I need {x}")],
+                                 "de": [s for x in names for s in (f"{x} installieren", f"installiere {x}", f"{x} herunterladen", f"ich brauche {x}")]},
+                    "_learned": {"en": [], "de": []},
+                    "run": {"argv": [str(path), "--install=" + a["id"]]}})
     return out
 
 

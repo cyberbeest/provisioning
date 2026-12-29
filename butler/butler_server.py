@@ -64,6 +64,9 @@ def fingerprint():
                 fp.append((str(f), st.st_size, st.st_mtime_ns))
             except OSError:
                 pass
+    # installing or removing a package manager app changes which "Install X" commands exist
+    apps = loader.package_apps()
+    fp.append(("installed", sorted(loader.installed_packages([a["check_pkg"] for a in apps])), [a["id"] for a in apps]))
     return fp
 
 
@@ -73,6 +76,7 @@ def build():
     if errs:
         out({"error": "; ".join(errs[:3])})
         return None
+    cmds = cmds + loader.load_installables()
     # the command list goes out first, so a menu page can show it while the model still loads
     listing = []
     for c in cmds:
