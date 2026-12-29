@@ -798,14 +798,14 @@
       "examples": {
         "en": [
           "open the package manager",
-          "I want to install qbittorrent",
-          "install mullvad",
+          "I want to install a program",
+          "install new software",
           "add optional software"
         ],
         "de": [
           "öffne die Paketverwaltung",
-          "ich will qBittorrent installieren",
-          "installiere Mullvad",
+          "ich will ein Programm installieren",
+          "neue Software installieren",
           "optionale Software hinzufügen"
         ]
       },
