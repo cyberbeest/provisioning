@@ -4,7 +4,7 @@ unload of the local model, tray icon states and tooltip (model state, privacy,
 hotkey), English/German UI, reliable typing of accented characters, a
 single-word full-stop strip, and removal of the upstream feature that kept
 recordings that came back empty on disk, and of the cloud providers (Groq,
-OpenAI, Yorik), leaving two local models. Installed by 65-dictate.sh.
+OpenAI, Yorik), leaving local models only. Installed by 65-dictate.sh.
 
 Speech models (not part of this repo; both CC-BY-4.0, converted to ONNX int8,
 run with sherpa-onnx, downloaded by 65-dictate.sh or by Dictate itself on the
@@ -23,6 +23,15 @@ first hotkey press). Each is mirrored at https://cyberbeest.com/models/<name>/
   lists the base model's 25 European languages; the fine-tune's own card only
   lists German, so non-German languages are not individually verified.
   Fallback: Hugging Face.
+
+- TinyASR, "small, fast": German and English (tinyasr-de-en), German only
+  (tinyasr-de) or English only (tinyasr-en). Telegram's TinyASR
+  (Apache-2.0, https://huggingface.co/TelegramMessenger/TinyASR), int4 models
+  fr-de and en-es-it-pt plus its language detector. Engine: the Rust library
+  from https://github.com/dkaraush/tinyasr at commit c2e03f2, vendored
+  unchanged in tinyasr/ (src/, LICENSE) and built on each machine by
+  tinyasr/build.sh into ~/.local/share/dictate/lib/. The models are fetched
+  from the same commit, with SHA-256 pins. No mirror of our own yet.
 
 To publish a different model revision: upload the files to the mirror, then
 update the mirror URL and SHA-256 values in MODELS.
