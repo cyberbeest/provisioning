@@ -33,6 +33,7 @@
 # Bumped 2026-10-14: learned word corrections ("Learn corrections" button in the
 # last-transcript window, ~/.config/dictate/corrections.json); the meter pop-up
 # follows the active window's screen. core.py/gui.py/i18n.py changed.
+# Bumped 2026-12-31: TinyASR speech models, built here; tinyasr_engine.py.
 set -euo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
 LOG="$DIR/65-dictate.log"
@@ -59,7 +60,7 @@ apt-get -o DPkg::Lock::Timeout=60 install -y \
 echo "--- Installing the app to $APP_DIR ---"
 install -d -o "$TARGET_USER" -g "$TARGET_USER" \
     "$TARGET_HOME/.local/share/dictate" "$APP_DIR"
-for f in core.py gui.py i18n.py local_stt.py evdev_listener.py clip_viewer.py silero_vad.onnx silero_vad.LICENSE LICENSE; do
+for f in core.py gui.py i18n.py local_stt.py tinyasr_engine.py evdev_listener.py clip_viewer.py silero_vad.onnx silero_vad.LICENSE LICENSE; do
     install -o "$TARGET_USER" -g "$TARGET_USER" -m 644 "$DIR/lib/dictate/$f" "$APP_DIR/$f"
 done
 chmod 755 "$APP_DIR/gui.py"
@@ -71,6 +72,36 @@ fi
 run_as_user "$APP_DIR/.venv/bin/pip" install --quiet --disable-pip-version-check \
     PyQt6==6.11.0 sounddevice==0.5.6 pynput==1.8.2 requests numpy==2.5.3 \
     sherpa-onnx==1.13.8 soundfile==0.14.0 huggingface_hub==2.2.0
+
+# The tinyasr engine (the "TinyASR" entries in Settings) is built
+# here from the vendored source; rustc is removed again unless it was already
+# installed. A failure only means the option is not offered.
+echo "--- Building the tinyasr speech engine ---"
+TINY_LIB="$TARGET_HOME/.local/share/dictate/lib/libtinyasr.so"
+TINY_STAMP="$TINY_LIB.srchash"
+TINY_HASH="$(cd "$DIR/lib/dictate/tinyasr" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)"
+if [ -f "$TINY_LIB" ] && [ "$(cat "$TINY_STAMP" 2>/dev/null)" = "$TINY_HASH" ]; then
+    echo "already built from this source"
+else
+    NEW_PKGS=""
+    for p in rustc libstd-rust-dev; do
+        dpkg -s "$p" >/dev/null 2>&1 || NEW_PKGS="$NEW_PKGS $p"
+    done
+    install -d -o "$TARGET_USER" -g "$TARGET_USER" "$(dirname "$TINY_LIB")"
+    # shellcheck disable=SC2086
+    if apt-get -o DPkg::Lock::Timeout=60 install -y --no-install-recommends rustc libstd-rust-dev \
+        && run_as_user bash "$DIR/lib/dictate/tinyasr/build.sh" "$TINY_LIB.new"; then
+        mv "$TINY_LIB.new" "$TINY_LIB"
+        echo "$TINY_HASH" > "$TINY_STAMP"
+        chown "$TARGET_USER:$TARGET_USER" "$TINY_STAMP"
+    else
+        echo "WARNING: could not build tinyasr -- that speech model is not offered"
+    fi
+    if [ -n "$NEW_PKGS" ]; then
+        apt-get -o DPkg::Lock::Timeout=60 purge -y --auto-remove $NEW_PKGS >/dev/null 2>&1 \
+            || echo "could not remove$NEW_PKGS (harmless)"
+    fi
+fi
 
 echo "--- Writing default settings (only if there are none yet) ---"
 CONF_DIR="$TARGET_HOME/.config/dictate"

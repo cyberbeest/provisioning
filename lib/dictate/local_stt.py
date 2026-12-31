@@ -7,6 +7,7 @@ dictation that is fine.
 import collections
 import ctypes
 import gc
+import gzip
 import hashlib
 import os
 import queue
@@ -17,6 +18,7 @@ from typing import Callable, Optional
 
 import numpy as np
 
+import tinyasr_engine
 from i18n import _
 
 _MODELS_ROOT = Path.home() / ".local" / "share" / "dictate" / "models"
@@ -59,16 +61,51 @@ MODELS = {
         },
     },
 }
+
+# Telegram's tinyasr (tinyasr_engine.py): German or English, or both with the language
+# detected per dictation (~35 MB per language). Only offered where its library has been
+# built (65-dictate.sh). The three share a folder. The files come gzipped from the
+# project's repository; the SHA-256 values are of the unpacked files.
+_TINYASR_SHA256 = {
+    "fr-de.tzf": "18d414e8063fc51930fde88790432d1072043f8a23962c494371471d3cdbb4dc",
+    "en-es-it-pt.tzf": "93d31b5893148bc52012611ad0075fd84d1b51eee5b32bac8fca39fa1c8afdf3",
+    "tinylid.bin": "fd4535843d26625a3267b5ca269e145007c62188da718672930bb409653e64bc",
+    "silero_vad.onnx": "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31",
+}
+
+
+def _tinyasr(languages: tuple, size_mb: int, *files: str) -> dict:
+    return {
+        "engine": "tinyasr",
+        "languages": languages,
+        "size_mb": size_mb,
+        "dir": _MODELS_ROOT / "tinyasr",
+        "gz": True,
+        "mirror": "https://raw.githubusercontent.com/dkaraush/tinyasr/"
+                  "c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models",
+        "sha256": {f: _TINYASR_SHA256[f] for f in (*files, "silero_vad.onnx")},
+    }
+
+
+MODELS["tinyasr-de-en"] = _tinyasr(("de", "en"), 70, "fr-de.tzf", "en-es-it-pt.tzf", "tinylid.bin")
+MODELS["tinyasr-de"] = _tinyasr(("de",), 35, "fr-de.tzf")
+MODELS["tinyasr-en"] = _tinyasr(("en",), 35, "en-es-it-pt.tzf")
 DEFAULT_MODEL = "nemo-de-fastconformer-int8"
 _model_id = DEFAULT_MODEL
 
 
 def select_model(model_id: str) -> str:
     """Make `model_id` the model every function below works on (unknown ids
-    fall back to the default). Returns the id actually selected."""
+    fall back to the default, as does an engine that is not built here).
+    Returns the id actually selected."""
     global _model_id
-    _model_id = model_id if model_id in MODELS else DEFAULT_MODEL
+    _model_id = model_id if model_id in MODELS and model_available(model_id) else DEFAULT_MODEL
     return _model_id
+
+
+def model_available(model_id: str) -> bool:
+    """False for a model whose engine is not on this machine."""
+    return MODELS[model_id].get("engine") != "tinyasr" or tinyasr_engine.LIBRARY.exists()
 
 
 def _spec(model_id: Optional[str] = None) -> dict:
@@ -182,6 +219,17 @@ def _download_from_mirror(progress_cb, model_id=None) -> None:
             continue
         part = dest.with_name(name + ".part")
         url = f"{spec['mirror']}/{name}"
+        if spec.get("gz"):   # small enough to fetch in one piece, unpacked in memory
+            if progress_cb:
+                progress_cb(_("Downloading model: {name} ...").format(name=name))
+            r = requests.get(url + ".gz", timeout=60)
+            r.raise_for_status()
+            data = gzip.decompress(r.content)
+            if hashlib.sha256(data).hexdigest() != want:
+                raise RuntimeError(f"{name}: checksum mismatch")
+            part.write_bytes(data)
+            part.replace(dest)
+            continue
         have = part.stat().st_size if part.exists() else 0
         headers = {"Range": f"bytes={have}-"} if have else {}
         with requests.get(url, headers=headers, stream=True, timeout=30) as r:
@@ -257,6 +305,8 @@ def download_model(progress_cb: Optional[Callable[[str], None]] = None,
     try:
         _download_from_mirror(progress_cb, model_id)
     except Exception as mirror_err:
+        if _spec(model_id).get("gz"):   # one source only
+            raise RuntimeError(f"download failed ({mirror_err})") from mirror_err
         if progress_cb:
             progress_cb(_("Our server did not deliver the model, trying another source ..."))
         try:
@@ -619,8 +669,9 @@ class LocalRecognizer:
         import logging
         t0 = time.monotonic()
         try:
+            names = _spec(self.model_id)["sha256"]
             for f in sorted(self._dir.iterdir(), key=lambda p: p.stat().st_size):
-                if f.is_file() and f.suffix in (".onnx", ".data"):
+                if f.name in names and f.suffix in (".onnx", ".data", ".tzf"):
                     with open(f, "rb") as fh:
                         while fh.read(1 << 22):
                             pass
@@ -632,6 +683,11 @@ class LocalRecognizer:
         try:
             import sherpa_onnx
             rss_before = _self_rss_kib()
+            if _spec(self.model_id).get("engine") == "tinyasr":
+                self._recognizer = tinyasr_engine.Engine(self._dir, self.num_threads,
+                                                         _spec(self.model_id)["languages"])
+                _announce_unloadable(rss_before)
+                return
             beam = {}
             if self.hotword_score is not None:
                 beam = dict(hotwords_score=self.hotword_score, modeling_unit="bpe",
@@ -702,6 +758,8 @@ class LocalRecognizer:
         peak = float(np.abs(chunk).max()) if len(chunk) else 0.0
         if 0.0 < peak < TARGET_PEAK:
             chunk = chunk * min(TARGET_PEAK / peak, MAX_GAIN)
+        if isinstance(self._recognizer, tinyasr_engine.Engine):
+            return self._recognizer.decode(chunk)
         s = self._recognizer.create_stream(hotwords) if hotwords else self._recognizer.create_stream()
         s.accept_waveform(TARGET_SR, chunk)
         self._recognizer.decode_stream(s)

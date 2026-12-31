@@ -95,6 +95,17 @@ class LearnedPairsDialog(QDialog):
         self.refresh()
 
 
+def _model_choices():
+    """(id, label) of the speech models this machine can offer."""
+    import local_stt
+    choices = (("nemo-de-fastconformer-int8", _("German only (faster)") + " \u2013 FastConformer"),
+               ("parakeet-primeline-int8", _("Multi-language (slower)") + " \u2013 Parakeet"),
+               ("tinyasr-de-en", _("German and English (small, fast)") + " \u2013 TinyASR"),
+               ("tinyasr-de", _("German only (small, fast)") + " \u2013 TinyASR"),
+               ("tinyasr-en", _("English only (small, fast)") + " \u2013 TinyASR"))
+    return [(mid, name) for mid, name in choices if local_stt.model_available(mid)]
+
+
 class SettingsDialog(QDialog):
     # Bridge signals for the background model-download thread.
     _dl_status = pyqtSignal(str)
@@ -135,8 +146,8 @@ class SettingsDialog(QDialog):
 
         import local_stt
         self.model_box = QComboBox()
-        self.model_box.addItem(_("German only (faster)"), "nemo-de-fastconformer-int8")
-        self.model_box.addItem(_("Multi-language (slower)"), "parakeet-primeline-int8")
+        for mid, name in _model_choices():
+            self.model_box.addItem(name, mid)
         i = self.model_box.findData(self.cfg.get("model", local_stt.DEFAULT_MODEL))
         self.model_box.setCurrentIndex(max(i, 0))
         self.model_box.currentIndexChanged.connect(self._refresh_local_status)
@@ -221,7 +232,8 @@ class SettingsDialog(QDialog):
             "German only: NVIDIA stt_de_fastconformer_hybrid_large_pc. "
             "Multi-language: primeline parakeet, based on NVIDIA Parakeet. Both CC-BY-4.0, "
             "converted to ONNX int8 and run with "
-            "<a href='https://github.com/k2-fsa/sherpa-onnx'>sherpa-onnx</a>."
+            "<a href='https://github.com/k2-fsa/sherpa-onnx'>sherpa-onnx</a>. "
+            "TinyASR: by Telegram (Apache-2.0)."
         ))
         self.hint.setOpenExternalLinks(True)
         self.hint.setWordWrap(True)
@@ -853,8 +865,7 @@ class MainWindow(QMainWindow):
             menu.addSeparator()
             self._model_actions = {}
             group = QActionGroup(self)
-            for mid, name in (("nemo-de-fastconformer-int8", _("German only (faster)")),
-                              ("parakeet-primeline-int8", _("Multi-language (slower)"))):
+            for mid, name in _model_choices():
                 act = QAction(name, self)
                 act.setCheckable(True)
                 act.setActionGroup(group)
@@ -905,8 +916,7 @@ class MainWindow(QMainWindow):
         self.open_settings()
 
     def _model_label(self):
-        return {"nemo-de-fastconformer-int8": _("German only (faster)"),
-                "parakeet-primeline-int8": _("Multi-language (slower)")}.get(self.cfg.get("model"), "?")
+        return dict(_model_choices()).get(self.cfg.get("model"), "?")
 
     def set_model(self, model_id):
         """Switch the speech model from the tray menu."""
@@ -1444,7 +1454,8 @@ class MainWindow(QMainWindow):
             self.bridge.error.emit(_("No audio captured — check the microphone"))
             return
         core.save_last_clip(audio, take[1].timing, speech)
-        self._lab_input = (audio, speech) if self.cfg.get("hotword_lab") else None
+        self._lab_input = ((audio, speech) if self.cfg.get("hotword_lab")
+                           and not str(self.cfg.get("model")).startswith("tinyasr") else None)   # tinyasr cannot boost words
         secs = len(audio) / core.SAMPLE_RATE
         peak = int(np.abs(audio).max())
         t0 = time.monotonic()
@@ -1579,15 +1590,21 @@ class MainWindow(QMainWindow):
         if not self.cfg.get("hotkey_enabled", True):
             return [_("Dictation is off. Turn the hotkey on in this menu.")]
         key = self.cfg["key"].upper().replace("_", " ")
-        german_only = self.cfg.get("model") == "nemo-de-fastconformer-int8"
+        german_only = self.cfg.get("model") in ("nemo-de-fastconformer-int8", "tinyasr-de")
+        english_only = self.cfg.get("model") == "tinyasr-en"
+        de_en = self.cfg.get("model") == "tinyasr-de-en"
         if self.cfg.get("mode") == "toggle":
             first = (_("Tap {key} to start and stop dictating in German") if german_only else
+                     _("Tap {key} to start and stop dictating in German or English") if de_en else
+                     _("Tap {key} to start and stop dictating in English") if english_only else
                      _("Tap {key} to start and stop dictating in any supported language")).format(key=key)
         else:
             first = (_("Hold {key} to dictate in German") if german_only else
+                     _("Hold {key} to dictate in German or English") if de_en else
+                     _("Hold {key} to dictate in English") if english_only else
                      _("Hold {key} to dictate in any supported language")).format(key=key)
         lines = [first, _("Or click this icon to start, and click it again to stop")]
-        if not german_only:
+        if not german_only and not english_only and not de_en:
             import textwrap
             lines += textwrap.wrap(_(LANGUAGE_LIST_EN), width=64)
         return lines
